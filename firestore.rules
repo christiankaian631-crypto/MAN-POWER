@@ -1,0 +1,129 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default deny
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Connection probe document (read-only ping)
+    match /test/connection {
+      allow get: if true;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidOutletConfig(data, userId, outletId) {
+      return data.keys().hasAll(['outletId', 'outletName', 'divisionQuotas', 'minOutletMp', 'ownerId', 'updatedAt'])
+        && data.keys().hasOnly(['outletId', 'outletName', 'divisionQuotas', 'minOutletMp', 'ownerId', 'updatedAt'])
+        && data.outletId == outletId
+        && data.outletId is string && data.outletId.size() >= 1 && data.outletId.size() <= 64
+        && data.outletId.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.outletName is string && data.outletName.size() >= 1 && data.outletName.size() <= 80
+        && data.divisionQuotas is list && data.divisionQuotas.size() <= 30
+        && (data.divisionQuotas.size() == 0 || data.divisionQuotas[0] is map)
+        && data.minOutletMp is number && data.minOutletMp >= 0 && data.minOutletMp <= 500
+        && data.ownerId is string && data.ownerId == userId && data.ownerId.size() <= 128
+        && data.updatedAt == request.time;
+    }
+
+    function isValidDailySchedule(data, userId, scheduleId) {
+      return data.keys().hasAll([
+          'scheduleId', 'dateKey', 'dateLabel', 'outletId', 'outletName',
+          'offCount', 'sickCount', 'staffDayOff', 'staffSick', 'divisionDeductions',
+          'notes', 'shifts', 'staffInCharge', 'casualCount',
+          'totalMp', 'ownerId', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'scheduleId', 'dateKey', 'dateLabel', 'outletId', 'outletName',
+          'offCount', 'sickCount', 'staffDayOff', 'staffSick', 'divisionDeductions',
+          'notes', 'shifts', 'staffInCharge', 'casualCount',
+          'totalMp', 'ownerId', 'updatedAt'
+        ])
+        && data.scheduleId == scheduleId
+        && data.scheduleId is string && data.scheduleId.size() >= 1 && data.scheduleId.size() <= 128
+        && data.scheduleId.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.dateKey is string && data.dateKey.size() == 10
+        && data.dateKey.matches('^\\d{4}-\\d{2}-\\d{2}$')
+        && data.dateLabel is string && data.dateLabel.size() >= 1 && data.dateLabel.size() <= 80
+        && data.outletId is string && data.outletId.size() >= 1 && data.outletId.size() <= 64
+        && data.outletId.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.outletName is string && data.outletName.size() >= 1 && data.outletName.size() <= 80
+        && data.offCount is number && data.offCount >= 0 && data.offCount <= 500
+        && data.sickCount is number && data.sickCount >= 0 && data.sickCount <= 500
+        && data.staffDayOff is string && data.staffDayOff.size() <= 200
+        && data.staffSick is string && data.staffSick.size() <= 200
+        && data.divisionDeductions is list && data.divisionDeductions.size() <= 30
+        && (data.divisionDeductions.size() == 0 || data.divisionDeductions[0] is map)
+        && data.notes is string && data.notes.size() <= 500
+        && data.shifts is list && data.shifts.size() <= 15
+        && (data.shifts.size() == 0 || data.shifts[0] is map)
+        && data.staffInCharge is number && data.staffInCharge >= 0 && data.staffInCharge <= 500
+        && data.casualCount is number && data.casualCount >= 0 && data.casualCount <= 500
+        && data.totalMp is number && data.totalMp >= 0 && data.totalMp <= 1000
+        && data.ownerId is string && data.ownerId == userId && data.ownerId.size() <= 128
+        && data.updatedAt == request.time;
+    }
+
+    match /users/{userId}/outletConfigs/{outletId} {
+      allow get: if isOwner(userId) && isValidId(userId) && isValidId(outletId);
+      allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid;
+      allow create: if isVerifiedUser() && isOwner(userId)
+        && isValidId(userId) && isValidId(outletId)
+        && isValidOutletConfig(incoming(), userId, outletId);
+      allow update: if isVerifiedUser() && isOwner(userId)
+        && isValidId(userId) && isValidId(outletId)
+        && isValidOutletConfig(incoming(), userId, outletId)
+        && incoming().ownerId == existing().ownerId
+        && incoming().outletId == existing().outletId
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'outletName', 'divisionQuotas', 'minOutletMp', 'updatedAt'
+        ]);
+      allow delete: if isVerifiedUser() && isOwner(userId) && isValidId(userId) && isValidId(outletId);
+    }
+
+    match /users/{userId}/schedules/{scheduleId} {
+      allow get: if isOwner(userId) && isValidId(userId) && isValidId(scheduleId);
+      allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid;
+      allow create: if isVerifiedUser() && isOwner(userId)
+        && isValidId(userId) && isValidId(scheduleId)
+        && isValidDailySchedule(incoming(), userId, scheduleId);
+      allow update: if isVerifiedUser() && isOwner(userId)
+        && isValidId(userId) && isValidId(scheduleId)
+        && isValidDailySchedule(incoming(), userId, scheduleId)
+        && incoming().ownerId == existing().ownerId
+        && incoming().scheduleId == existing().scheduleId
+        && incoming().dateKey == existing().dateKey
+        && incoming().outletId == existing().outletId
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'dateLabel', 'outletName', 'offCount', 'sickCount', 'staffDayOff',
+          'staffSick', 'divisionDeductions', 'notes', 'shifts',
+          'staffInCharge', 'casualCount', 'totalMp', 'updatedAt'
+        ]);
+      allow delete: if isVerifiedUser() && isOwner(userId) && isValidId(userId) && isValidId(scheduleId);
+    }
+  }
+}

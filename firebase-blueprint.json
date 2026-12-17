@@ -1,0 +1,139 @@
+{
+  "entities": {
+    "OutletConfig": {
+      "title": "OutletConfig",
+      "description": "Manpower quota configuration per division for each restaurant outlet.",
+      "type": "object",
+      "properties": {
+        "outletId": {
+          "type": "string",
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "outletName": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "divisionQuotas": {
+          "type": "array",
+          "description": "List of divisions and target headcounts for the outlet (max 30 items)."
+        },
+        "minOutletMp": {
+          "type": "number",
+          "description": "Minimum total manpower required for the outlet including casual backup (default 13)."
+        },
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["outletId", "outletName", "divisionQuotas", "minOutletMp", "ownerId", "updatedAt"]
+    },
+    "DailySchedule": {
+      "title": "DailySchedule",
+      "description": "Daily working schedule for a specific outlet and date including OFF and SICK manpower deductions.",
+      "type": "object",
+      "properties": {
+        "scheduleId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "dateKey": {
+          "type": "string",
+          "maxLength": 10,
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+        },
+        "dateLabel": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "outletId": {
+          "type": "string",
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "outletName": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "offCount": {
+          "type": "number"
+        },
+        "sickCount": {
+          "type": "number"
+        },
+        "staffDayOff": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "staffSick": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "divisionDeductions": {
+          "type": "array",
+          "description": "Optional per-division OFF and SICK deduction counts (max 30 items)."
+        },
+        "notes": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "shifts": {
+          "type": "array",
+          "description": "Shift waves and role allocations for this outlet and date (max 15 waves)."
+        },
+        "staffInCharge": {
+          "type": "number"
+        },
+        "casualCount": {
+          "type": "number"
+        },
+        "totalMp": {
+          "type": "number"
+        },
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "scheduleId",
+        "dateKey",
+        "dateLabel",
+        "outletId",
+        "outletName",
+        "offCount",
+        "sickCount",
+        "staffDayOff",
+        "staffSick",
+        "divisionDeductions",
+        "notes",
+        "shifts",
+        "staffInCharge",
+        "casualCount",
+        "totalMp",
+        "ownerId",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}/outletConfigs/{outletId}": {
+      "schema": { "$ref": "#/entities/OutletConfig" },
+      "description": "Per-user outlet division manpower quota configurations."
+    },
+    "/users/{userId}/schedules/{scheduleId}": {
+      "schema": { "$ref": "#/entities/DailySchedule" },
+      "description": "Per-user daily working schedules indexed by dateKey and outletId."
+    }
+  }
+}
