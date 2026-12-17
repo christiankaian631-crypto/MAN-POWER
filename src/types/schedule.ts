@@ -58,7 +58,7 @@ export interface ScheduleData {
 }
 
 export type WaTemplateStyle = 'standard' | 'detailed' | 'compact';
-export type WaReportScope = 'single' | 'all';
+export type WaReportScope = 'single' | 'outlet-all-dates' | 'all';
 
 export interface WaFormatOptions {
   scope: WaReportScope;
@@ -67,6 +67,7 @@ export interface WaFormatOptions {
   includeEndTime: boolean;
   includeRoleSummary: boolean;
   includeUnscheduledOutlets: boolean;
+  excludedDateKeys?: string[];
 }
 
 export type ActiveWorkspaceTab =

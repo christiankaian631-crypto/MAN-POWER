@@ -7,6 +7,7 @@ import {
   Plus,
   Printer,
   RotateCcw,
+  Send,
   Sheet,
   Trash2,
 } from 'lucide-react';
@@ -49,6 +50,11 @@ interface ScheduleTableViewProps {
   ) => void;
   onUpdateNotes: (notes: string) => void;
   onResetDefault: () => void;
+  hasUnsavedChanges: boolean;
+  isSubmitting: boolean;
+  submitFeedback: string;
+  onSubmitSchedule: () => void;
+  onDiscardDraft: () => void;
 }
 
 export function ScheduleTableView({
@@ -65,6 +71,11 @@ export function ScheduleTableView({
   onUpdateShiftField,
   onUpdateNotes,
   onResetDefault,
+  hasUnsavedChanges,
+  isSubmitting,
+  submitFeedback,
+  onSubmitSchedule,
+  onDiscardDraft,
 }: ScheduleTableViewProps) {
   const [copiedExcel, setCopiedExcel] = useState(false);
   const metrics = computeScheduleMetrics(schedule);
@@ -383,29 +394,83 @@ export function ScheduleTableView({
           </table>
         </div>
 
-        {/* Bottom Toolbar: Add Shift & Notes */}
-        <div className="no-print border-t border-slate-200 bg-slate-50/50 px-5 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-          <button
-            type="button"
-            onClick={onAddShift}
-            className="inline-flex items-center justify-center gap-1.5 rounded-md border border-dashed border-slate-300 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 hover:border-teal-700 hover:text-teal-800 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-          >
-            <Plus className="h-3.5 w-3.5" aria-hidden="true" />
-            <span>Tambah Gelombang Shift</span>
-          </button>
+        {/* Bottom Toolbar: Add Shift, Notes & Submit */}
+        <div className="no-print border-t border-slate-200 bg-slate-50/50 px-5 py-3.5 space-y-3">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <button
+              type="button"
+              onClick={onAddShift}
+              className="inline-flex items-center justify-center gap-1.5 rounded-md border border-dashed border-slate-300 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 hover:border-teal-700 hover:text-teal-800 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>Tambah Gelombang Shift</span>
+            </button>
 
-          <div className="flex-1 sm:max-w-md flex items-center gap-2">
-            <label htmlFor="schedule-notes" className="text-xs font-medium text-slate-500 whitespace-nowrap">
-              Catatan:
-            </label>
-            <input
-              id="schedule-notes"
-              type="text"
-              value={schedule.notes}
-              onChange={(e) => onUpdateNotes(e.target.value)}
-              placeholder="Contoh: Briefing 08.45 di area depan..."
-              className="w-full rounded-md border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-slate-800 placeholder:text-slate-400 focus:border-teal-700 focus:outline-none"
-            />
+            <div className="flex-1 sm:max-w-md flex items-center gap-2">
+              <label htmlFor="schedule-notes" className="text-xs font-medium text-slate-500 whitespace-nowrap">
+                Catatan:
+              </label>
+              <input
+                id="schedule-notes"
+                type="text"
+                value={schedule.notes}
+                onChange={(e) => onUpdateNotes(e.target.value)}
+                placeholder="Contoh: Briefing 08.45 di area depan..."
+                className="w-full rounded-md border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-slate-800 placeholder:text-slate-400 focus:border-teal-700 focus:outline-none"
+              />
+            </div>
+          </div>
+
+          {/* Explicit Submit Bar */}
+          <div
+            className={`flex flex-wrap items-center justify-between gap-3 rounded-md border px-4 py-3 ${
+              hasUnsavedChanges
+                ? 'border-amber-300 bg-amber-50/70'
+                : 'border-slate-200 bg-white'
+            }`}
+          >
+            <div className="text-xs">
+              {submitFeedback ? (
+                <span className="font-semibold text-emerald-700 inline-flex items-center gap-1.5">
+                  <Check className="h-3.5 w-3.5" aria-hidden="true" />
+                  {submitFeedback}
+                </span>
+              ) : hasUnsavedChanges ? (
+                <span className="font-semibold text-amber-900">
+                  Ada perubahan pada {outletConfig.outletName} yang belum di-submit ke database.
+                </span>
+              ) : (
+                <span className="text-slate-600">
+                  Data {outletConfig.outletName} sudah sesuai dengan penyimpanan cloud.
+                </span>
+              )}
+            </div>
+
+            <div className="flex items-center gap-2">
+              {hasUnsavedChanges && (
+                <button
+                  type="button"
+                  onClick={onDiscardDraft}
+                  disabled={isSubmitting}
+                  className="rounded-md border border-slate-200 bg-white px-3 py-2 text-xs font-medium text-slate-600 hover:bg-slate-50 disabled:opacity-50 transition-colors cursor-pointer"
+                >
+                  Batalkan Draf
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={onSubmitSchedule}
+                disabled={isSubmitting}
+                className="inline-flex items-center gap-2 rounded-md bg-teal-700 px-4 py-2 text-xs font-semibold text-white hover:bg-teal-800 disabled:opacity-60 transition-colors whitespace-nowrap cursor-pointer"
+              >
+                <Send className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>
+                  {isSubmitting
+                    ? 'Menyimpan...'
+                    : `Submit Data ${outletConfig.outletName}`}
+                </span>
+              </button>
+            </div>
           </div>
         </div>
       </section>

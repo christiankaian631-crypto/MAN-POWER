@@ -1,9 +1,8 @@
 import { useState } from 'react';
 import {
+  ArrowLeftRight,
   Calendar,
   Cloud,
-  CloudOff,
-  LogIn,
   LogOut,
   Plus,
   Sparkles,
@@ -25,14 +24,14 @@ interface OutletDateBarProps {
   onChangeDateKey: (dateKey: string) => void;
   selectedOutletId: OutletId;
   onSelectOutlet: (outletId: OutletId) => void;
+  onSwitchOutletScreen: () => void;
   outletConfigs: Record<OutletId, OutletConfig>;
   schedulesMap: Record<string, ScheduleData>;
+  draftScheduleIds: Set<string>;
   onApplyQuotaTemplate: () => void;
   onAddOutlet: (outletName: string, minOutletMp: number) => void;
-  user: User | null;
-  authReady: boolean;
-  syncState: 'local' | 'saving' | 'saved' | 'error';
-  onSignInGoogle: () => void;
+  user: User;
+  syncState: 'live' | 'saving' | 'saved' | 'error';
   onSignOutGoogle: () => void;
 }
 
@@ -41,14 +40,14 @@ export function OutletDateBar({
   onChangeDateKey,
   selectedOutletId,
   onSelectOutlet,
+  onSwitchOutletScreen,
   outletConfigs,
   schedulesMap,
+  draftScheduleIds,
   onApplyQuotaTemplate,
   onAddOutlet,
   user,
-  authReady,
   syncState,
-  onSignInGoogle,
   onSignOutGoogle,
 }: OutletDateBarProps) {
   const [isAddingOutlet, setIsAddingOutlet] = useState(false);
@@ -93,7 +92,7 @@ export function OutletDateBar({
       aria-label="Pemilihan Tanggal, Outlet, dan Sinkronisasi"
       className="no-print border border-slate-200 bg-white rounded-lg overflow-hidden"
     >
-      {/* Top Row: Date Picker + Quick Template + Tambah Outlet + Cloud Sync */}
+      {/* Top Row: Date Picker + Quick Template + Tambah Outlet + Switch Outlet + Cloud Sync */}
       <div className="flex flex-wrap items-center justify-between gap-4 border-b border-slate-200 px-4 py-3 sm:px-5">
         <div className="flex flex-wrap items-center gap-3">
           <div className="flex items-center gap-2">
@@ -126,7 +125,16 @@ export function OutletDateBar({
           </span>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2.5">
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={onSwitchOutletScreen}
+            className="inline-flex items-center gap-1.5 rounded-md border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-semibold text-slate-800 hover:bg-slate-100 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            <ArrowLeftRight className="h-3.5 w-3.5 text-teal-700" aria-hidden="true" />
+            <span>Ganti Outlet</span>
+          </button>
+
           <button
             type="button"
             onClick={() => {
@@ -154,48 +162,39 @@ export function OutletDateBar({
           </button>
 
           {/* Cloud Auth & Sync Status */}
-          {authReady && user ? (
-            <div className="flex items-center gap-2 border-l border-slate-200 pl-2.5">
-              <div className="flex items-center gap-1.5 text-xs text-slate-600">
-                <Cloud className="h-3.5 w-3.5 text-emerald-700 shrink-0" aria-hidden="true" />
-                <span className="hidden sm:inline max-w-[160px] truncate font-medium text-slate-700">
-                  {user.email}
-                </span>
-                <span className="text-slate-400">·</span>
-                <span className="text-xs font-medium text-emerald-700 whitespace-nowrap">
-                  {syncState === 'saving'
-                    ? 'Menyimpan...'
-                    : syncState === 'error'
-                      ? 'Gagal sinkron'
-                      : 'Tersimpan Cloud'}
-                </span>
-              </div>
-              <button
-                type="button"
-                onClick={onSignOutGoogle}
-                className="inline-flex items-center gap-1 rounded-md border border-slate-200 px-2.5 py-1.5 text-xs font-medium text-slate-600 hover:text-slate-900 hover:bg-slate-50 transition-colors whitespace-nowrap cursor-pointer"
-                title="Keluar dari akun Google"
-              >
-                <LogOut className="h-3 w-3" aria-hidden="true" />
-                <span>Keluar</span>
-              </button>
-            </div>
-          ) : (
-            <div className="flex items-center gap-2 border-l border-slate-200 pl-2.5">
-              <span className="hidden sm:inline-flex items-center gap-1 text-xs text-slate-500">
-                <CloudOff className="h-3.5 w-3.5 text-slate-400" aria-hidden="true" />
-                <span>Tersimpan Lokal</span>
+          <div className="flex items-center gap-2 border-l border-slate-200 pl-2.5">
+            <div className="flex items-center gap-1.5 text-xs text-slate-600">
+              <Cloud className="h-3.5 w-3.5 text-emerald-700 shrink-0" aria-hidden="true" />
+              <span className="hidden sm:inline max-w-[160px] truncate font-medium text-slate-700">
+                {user.email}
               </span>
-              <button
-                type="button"
-                onClick={onSignInGoogle}
-                className="inline-flex items-center gap-1.5 rounded-md bg-slate-900 px-3 py-1.5 text-xs font-semibold text-white hover:bg-slate-800 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              <span className="text-slate-400">·</span>
+              <span
+                className={`text-xs font-medium whitespace-nowrap ${
+                  syncState === 'error'
+                    ? 'text-rose-700'
+                    : syncState === 'saving'
+                      ? 'text-amber-700'
+                      : 'text-emerald-700'
+                }`}
               >
-                <LogIn className="h-3.5 w-3.5" aria-hidden="true" />
-                <span>Masuk Google (Cloud)</span>
-              </button>
+                {syncState === 'saving'
+                  ? 'Mengirim...'
+                  : syncState === 'error'
+                    ? 'Kendala Cloud'
+                    : 'Live Sync Aktif'}
+              </span>
             </div>
-          )}
+            <button
+              type="button"
+              onClick={onSignOutGoogle}
+              className="inline-flex items-center gap-1 rounded-md border border-slate-200 px-2.5 py-1.5 text-xs font-medium text-slate-600 hover:text-slate-900 hover:bg-slate-50 transition-colors whitespace-nowrap cursor-pointer"
+              title="Keluar dari akun Google"
+            >
+              <LogOut className="h-3 w-3" aria-hidden="true" />
+              <span>Keluar</span>
+            </button>
+          </div>
         </div>
       </div>
 
@@ -284,8 +283,9 @@ export function OutletDateBar({
       >
         {orderedOutlets.map((outletCfg) => {
           const isSelected = outletCfg.outletId === selectedOutletId;
-          const sched =
-            schedulesMap[makeScheduleId(selectedDateKey, outletCfg.outletId)];
+          const schedId = makeScheduleId(selectedDateKey, outletCfg.outletId);
+          const hasDraft = draftScheduleIds.has(schedId);
+          const sched = schedulesMap[schedId];
           const schedMp = sched ? computeScheduleMetrics(sched).totalMp : 0;
           const quotaTarget = computeOutletQuotaMetrics(
             outletCfg,
@@ -305,10 +305,20 @@ export function OutletDateBar({
                   : 'bg-white hover:bg-slate-50 text-slate-800'
               }`}
             >
-              <div className="flex items-center justify-between gap-1">
+              <div className="flex items-center justify-between gap-1.5">
                 <span className="font-display text-xs font-bold tracking-tight truncate">
                   {outletCfg.outletName}
                 </span>
+                {hasDraft && (
+                  <span
+                    title="Ada draf belum di-submit"
+                    className={`text-[10px] font-mono font-bold shrink-0 ${
+                      isSelected ? 'text-amber-200' : 'text-amber-700'
+                    }`}
+                  >
+                    • Draf
+                  </span>
+                )}
               </div>
               <div
                 className={`mt-1 font-mono tabular-nums text-[11px] flex items-center justify-between ${

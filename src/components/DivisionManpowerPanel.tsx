@@ -1,4 +1,4 @@
-import { Minus, Plus, Sparkles, Trash2 } from 'lucide-react';
+import { Check, Minus, Plus, Send, Sparkles, Trash2 } from 'lucide-react';
 import {
   OutletConfig,
   OutletId,
@@ -47,6 +47,10 @@ interface DivisionManpowerPanelProps {
   ) => void;
   onApplyQuotaToSchedule: () => void;
   onRemoveCustomOutlet: (outletId: OutletId) => void;
+  hasUnsavedDivisionChanges: boolean;
+  isSubmittingDivision: boolean;
+  divisionSubmitFeedback: string;
+  onSubmitDivisionData: () => void;
 }
 
 export function DivisionManpowerPanel({
@@ -66,6 +70,10 @@ export function DivisionManpowerPanel({
   onUpdateDivisionDeduction,
   onApplyQuotaToSchedule,
   onRemoveCustomOutlet,
+  hasUnsavedDivisionChanges,
+  isSubmittingDivision,
+  divisionSubmitFeedback,
+  onSubmitDivisionData,
 }: DivisionManpowerPanelProps) {
   const activeConfig = outletConfigs[selectedOutletId];
   const activeQuota = computeOutletQuotaMetrics(activeConfig, currentSchedule);
@@ -446,6 +454,46 @@ export function DivisionManpowerPanel({
               </tr>
             </tfoot>
           </table>
+        </div>
+
+        {/* Submit Bar for Division Quotas & Deductions */}
+        <div
+          className={`border-t px-5 py-3.5 flex flex-wrap items-center justify-between gap-3 ${
+            hasUnsavedDivisionChanges
+              ? 'border-amber-200 bg-amber-50/70'
+              : 'border-slate-200 bg-slate-50/60'
+          }`}
+        >
+          <div className="text-xs">
+            {divisionSubmitFeedback ? (
+              <span className="font-semibold text-emerald-700 inline-flex items-center gap-1.5">
+                <Check className="h-3.5 w-3.5" aria-hidden="true" />
+                {divisionSubmitFeedback}
+              </span>
+            ) : hasUnsavedDivisionChanges ? (
+              <span className="font-semibold text-amber-900">
+                Ada perubahan kuota divisi / OFF-SICK untuk {activeConfig.outletName} yang belum di-submit.
+              </span>
+            ) : (
+              <span className="text-slate-600">
+                Kuota divisi {activeConfig.outletName} sudah tersimpan di cloud.
+              </span>
+            )}
+          </div>
+
+          <button
+            type="button"
+            onClick={onSubmitDivisionData}
+            disabled={isSubmittingDivision}
+            className="inline-flex items-center gap-2 rounded-md bg-teal-700 px-4 py-2 text-xs font-semibold text-white hover:bg-teal-800 disabled:opacity-60 transition-colors whitespace-nowrap cursor-pointer"
+          >
+            <Send className="h-3.5 w-3.5" aria-hidden="true" />
+            <span>
+              {isSubmittingDivision
+                ? 'Menyimpan...'
+                : `Submit Kuota ${activeConfig.outletName}`}
+            </span>
+          </button>
         </div>
       </section>
 

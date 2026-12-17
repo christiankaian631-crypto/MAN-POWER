@@ -1118,6 +1118,169 @@ export function generateMultiOutletWhatsAppText(
   return lines.join('\n');
 }
 
+function hasScheduleContent(schedule: ScheduleData): boolean {
+  return (
+    schedule.shifts.length > 0 ||
+    schedule.offCount > 0 ||
+    schedule.sickCount > 0 ||
+    schedule.notes.trim().length > 0 ||
+    (schedule.staffDayOff.trim().length > 0 && schedule.staffDayOff.trim() !== '-') ||
+    (schedule.staffSick.trim().length > 0 && schedule.staffSick.trim() !== '-')
+  );
+}
+
+export function getOutletSchedulesAcrossDates(
+  outletId: OutletId,
+  schedulesMap: Record<string, ScheduleData>
+): ScheduleData[] {
+  return Object.values(schedulesMap)
+    .filter((s) => s && s.outletId === outletId && hasScheduleContent(s))
+    .sort((a, b) => a.dateKey.localeCompare(b.dateKey));
+}
+
+export function generateOutletAllDatesWhatsAppText(
+  outletConfig: OutletConfig,
+  schedulesMap: Record<string, ScheduleData>,
+  options: WaFormatOptions
+): string {
+  const allForOutlet = getOutletSchedulesAcrossDates(
+    outletConfig.outletId,
+    schedulesMap
+  );
+  const excludedSet = new Set(options.excludedDateKeys || []);
+  const included = allForOutlet.filter((s) => !excludedSet.has(s.dateKey));
+
+  const lines: string[] = [];
+  lines.push(`*WORKING SCHEDULE — ${outletConfig.outletName}*`);
+
+  if (included.length === 0) {
+    lines.push('');
+    lines.push(
+      allForOutlet.length === 0
+        ? '_Belum ada jadwal atau draf working schedule untuk outlet ini._'
+        : '_Tidak ada tanggal yang dicentang untuk ditampilkan._'
+    );
+    return lines.join('\n');
+  }
+
+  const firstLabel =
+    included[0].dateLabel || formatDateKeyToLabel(included[0].dateKey);
+  const lastLabel =
+    included[included.length - 1].dateLabel ||
+    formatDateKeyToLabel(included[included.length - 1].dateKey);
+
+  lines.push(
+    included.length === 1
+      ? `*TANGGAL* : ${firstLabel}`
+      : `*RENTANG* : ${included.length} Tanggal (${firstLabel} — ${lastLabel})`
+  );
+
+  included.forEach((schedule, dateIdx) => {
+    const metrics = computeScheduleMetrics(schedule);
+    const offDisplay = formatDeductionValue(metrics.offCount, schedule.staffDayOff);
+    const sickDisplay = formatDeductionValue(metrics.sickCount, schedule.staffSick);
+    const dateHeader =
+      schedule.dateLabel || formatDateKeyToLabel(schedule.dateKey);
+
+    lines.push('');
+    lines.push('────────────────────');
+    lines.push(`*${dateIdx + 1}. ${dateHeader}*`);
+
+    if (options.style === 'compact') {
+      lines.push(
+        `In Charge: *${metrics.staffInCharge}* | Off: ${offDisplay} | Sick: ${sickDisplay} | Casual: *${metrics.casualCount}* | Total MP: *${metrics.totalMp}*`
+      );
+      if (schedule.shifts.length === 0) {
+        lines.push('_Belum ada shift diatur_');
+      } else {
+        for (const shift of schedule.shifts) {
+          const shiftTotal = getShiftTotal(shift);
+          const timeLabel =
+            options.includeEndTime && shift.endTime
+              ? `${shift.startTime}–${shift.endTime}`
+              : shift.startTime;
+          const parts = shift.roles
+            .filter((r) => r.count > 0)
+            .map((r) => {
+              const names =
+                options.includeStaffNames && formatAssignedNames(r.staffNames)
+                  ? ` (${formatAssignedNames(r.staffNames)})`
+                  : '';
+              return `${r.count} ${r.role}${names}`;
+            });
+          lines.push(`• *${timeLabel} (${shiftTotal} Org)*: ${parts.join(', ')}`);
+        }
+      }
+    } else {
+      lines.push(`*STAFF IN CHARGE* : ${metrics.staffInCharge}`);
+      lines.push(`*STAFF DAY OFF* : ${offDisplay}`);
+      lines.push(`*STAFF SICK* : ${sickDisplay}`);
+      lines.push(`*CASUAL* : ${metrics.casualCount}`);
+      lines.push(`*TOTAL MP* : ${metrics.totalMp}`);
+      lines.push('');
+
+      if (schedule.shifts.length === 0) {
+        lines.push('_Belum ada jadwal shift untuk tanggal ini_');
+      } else {
+        schedule.shifts.forEach((shift, sIdx) => {
+          const shiftTotal = getShiftTotal(shift);
+          const timeHeading =
+            options.includeEndTime && shift.endTime
+              ? `${shift.startTime} - ${shift.endTime}`
+              : shift.startTime;
+          const orangLabel =
+            sIdx === 0 && options.style === 'standard' ? 'Orang' : 'orang';
+          const shiftTag =
+            options.style === 'detailed' && shift.label
+              ? ` (${shift.label})`
+              : '';
+          lines.push(`*${timeHeading} : ${shiftTotal} ${orangLabel}*${shiftTag}`);
+
+          for (const roleItem of shift.roles) {
+            if (roleItem.count <= 0) continue;
+            const filledNames = options.includeStaffNames
+              ? formatAssignedNames(roleItem.staffNames)
+              : '';
+            const nameSuffix = filledNames ? ` (${filledNames})` : '';
+            const noteSuffix =
+              options.style === 'detailed' && roleItem.notes?.trim()
+                ? ` — ${roleItem.notes.trim()}`
+                : '';
+            if (roleItem.isCasual) {
+              lines.push(
+                `- *${roleItem.count} ${roleItem.role}*${nameSuffix}${noteSuffix}`
+              );
+            } else {
+              lines.push(
+                `- ${roleItem.count} ${roleItem.role}${nameSuffix}${noteSuffix}`
+              );
+            }
+          }
+
+          if (sIdx < schedule.shifts.length - 1) {
+            lines.push('');
+          }
+        });
+      }
+    }
+
+    if (options.includeRoleSummary && metrics.roleTotals.length > 0) {
+      lines.push('');
+      lines.push(
+        `Rekap Divisi: ${metrics.roleTotals
+          .map((rt) => `${rt.role}: ${rt.count}`)
+          .join(' · ')}`
+      );
+    }
+
+    if (schedule.notes.trim()) {
+      lines.push(`Catatan: ${schedule.notes.trim()}`);
+    }
+  });
+
+  return lines.join('\n');
+}
+
 export function generateExcelTSV(data: ScheduleData): string {
   const metrics = computeScheduleMetrics(data);
   const offDisplay = formatDeductionValue(metrics.offCount, data.staffDayOff);

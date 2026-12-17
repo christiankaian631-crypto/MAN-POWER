@@ -50,20 +50,12 @@ export function SummaryStrip({
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 divide-y sm:divide-y-0 sm:divide-x divide-slate-200">
         {/* 1. Outlet & Tanggal */}
         <div className="p-4 sm:col-span-2 lg:col-span-1">
-          <label
-            htmlFor="summary-outlet"
-            className="block text-xs font-medium text-slate-500 mb-1"
-          >
-            Outlet Terpilih
-          </label>
-          <input
-            id="summary-outlet"
-            type="text"
-            value={schedule.outlet}
-            onChange={(e) => onUpdateField('outlet', e.target.value)}
-            className="w-full font-display text-base font-bold text-slate-900 bg-transparent border-b border-transparent hover:border-slate-300 focus:border-teal-700 focus:outline-none py-0.5 transition-colors"
-            placeholder="Nama Outlet"
-          />
+          <span className="block text-xs font-medium text-slate-500 mb-1">
+            Outlet Aktif (Terkunci)
+          </span>
+          <div className="font-display text-base font-bold text-teal-800 py-0.5 truncate">
+            {outletConfig.outletName}
+          </div>
           <input
             aria-label="Tanggal dan Hari"
             type="text"

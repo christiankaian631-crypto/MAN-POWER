@@ -6,6 +6,8 @@ import {
   signOut,
 } from 'firebase/auth';
 import {
+  QuerySnapshot,
+  Unsubscribe,
   collection,
   deleteDoc,
   doc,
@@ -13,6 +15,7 @@ import {
   getDocs,
   getFirestore,
   limit,
+  onSnapshot,
   query,
   serverTimestamp,
   setDoc,
@@ -130,6 +133,27 @@ function normalizeOutletId(rawId: unknown): OutletId {
   return 'sh-the-barn';
 }
 
+function parseOutletConfigsSnapshot(
+  snap: QuerySnapshot
+): Record<OutletId, OutletConfig> {
+  const result: Record<OutletId, OutletConfig> = {};
+  snap.forEach((docSnap) => {
+    const data = docSnap.data();
+    const rawId = String(data.outletId || '');
+    if (!isValidOutletId(rawId)) return;
+    const outletId = rawId === 'sh-fcl' ? 'sh-the-barn' : rawId;
+    result[outletId] = {
+      outletId,
+      outletName: String(data.outletName || ''),
+      minOutletMp: typeof data.minOutletMp === 'number' ? data.minOutletMp : 13,
+      divisionQuotas: Array.isArray(data.divisionQuotas)
+        ? data.divisionQuotas
+        : [],
+    };
+  });
+  return result;
+}
+
 export async function fetchUserOutletConfigs(
   uid: string
 ): Promise<Record<OutletId, OutletConfig>> {
@@ -141,26 +165,38 @@ export async function fetchUserOutletConfigs(
       limit(50)
     );
     const snap = await getDocs(q);
-    const result: Record<OutletId, OutletConfig> = {};
-    snap.forEach((docSnap) => {
-      const data = docSnap.data();
-      const rawId = String(data.outletId || '');
-      if (!isValidOutletId(rawId)) return;
-      const outletId = rawId === 'sh-fcl' ? 'sh-the-barn' : rawId;
-      result[outletId] = {
-        outletId,
-        outletName: String(data.outletName || ''),
-        minOutletMp:
-          typeof data.minOutletMp === 'number' ? data.minOutletMp : 13,
-        divisionQuotas: Array.isArray(data.divisionQuotas)
-          ? data.divisionQuotas
-          : [],
-      };
-    });
-    return result;
+    return parseOutletConfigsSnapshot(snap);
   } catch (error) {
     handleFirestoreError(error, OperationType.LIST, path);
   }
+}
+
+export function subscribeUserOutletConfigs(
+  uid: string,
+  onData: (configs: Record<OutletId, OutletConfig>) => void,
+  onError?: (error: Error) => void
+): Unsubscribe {
+  const path = `users/${uid}/outletConfigs`;
+  const q = query(
+    collection(db, path),
+    where('ownerId', '==', uid),
+    limit(50)
+  );
+  return onSnapshot(
+    q,
+    (snap) => {
+      onData(parseOutletConfigsSnapshot(snap));
+    },
+    (error) => {
+      try {
+        handleFirestoreError(error, OperationType.LIST, path);
+      } catch (wrapped) {
+        if (onError) {
+          onError(wrapped instanceof Error ? wrapped : new Error(String(wrapped)));
+        }
+      }
+    }
+  );
 }
 
 export async function saveOutletConfigToFirestore(
@@ -194,6 +230,37 @@ export async function deleteOutletConfigFromFirestore(
   }
 }
 
+function parseSchedulesSnapshot(
+  snap: QuerySnapshot
+): Record<string, ScheduleData> {
+  const result: Record<string, ScheduleData> = {};
+  snap.forEach((docSnap) => {
+    const data = docSnap.data();
+    const outletId = normalizeOutletId(data.outletId);
+    const dateKey = String(data.dateKey || '');
+    const scheduleId = makeScheduleId(dateKey, outletId);
+    const rawName = String(data.outletName || '');
+    const outletName =
+      rawName.toUpperCase() === 'JUSTUS SH FCL' ? 'SH THE BARN' : rawName;
+    result[scheduleId] = {
+      dateKey,
+      outletId,
+      outlet: outletName,
+      dateLabel: String(data.dateLabel || ''),
+      offCount: Number(data.offCount) || 0,
+      sickCount: Number(data.sickCount) || 0,
+      staffDayOff: String(data.staffDayOff || '-'),
+      staffSick: String(data.staffSick || '-'),
+      divisionDeductions: Array.isArray(data.divisionDeductions)
+        ? data.divisionDeductions
+        : [],
+      notes: String(data.notes || ''),
+      shifts: Array.isArray(data.shifts) ? data.shifts : [],
+    };
+  });
+  return result;
+}
+
 export async function fetchUserSchedules(
   uid: string
 ): Promise<Record<string, ScheduleData>> {
@@ -205,35 +272,38 @@ export async function fetchUserSchedules(
       limit(200)
     );
     const snap = await getDocs(q);
-    const result: Record<string, ScheduleData> = {};
-    snap.forEach((docSnap) => {
-      const data = docSnap.data();
-      const outletId = normalizeOutletId(data.outletId);
-      const dateKey = String(data.dateKey || '');
-      const scheduleId = makeScheduleId(dateKey, outletId);
-      const rawName = String(data.outletName || '');
-      const outletName =
-        rawName.toUpperCase() === 'JUSTUS SH FCL' ? 'SH THE BARN' : rawName;
-      result[scheduleId] = {
-        dateKey,
-        outletId,
-        outlet: outletName,
-        dateLabel: String(data.dateLabel || ''),
-        offCount: Number(data.offCount) || 0,
-        sickCount: Number(data.sickCount) || 0,
-        staffDayOff: String(data.staffDayOff || '-'),
-        staffSick: String(data.staffSick || '-'),
-        divisionDeductions: Array.isArray(data.divisionDeductions)
-          ? data.divisionDeductions
-          : [],
-        notes: String(data.notes || ''),
-        shifts: Array.isArray(data.shifts) ? data.shifts : [],
-      };
-    });
-    return result;
+    return parseSchedulesSnapshot(snap);
   } catch (error) {
     handleFirestoreError(error, OperationType.LIST, path);
   }
+}
+
+export function subscribeUserSchedules(
+  uid: string,
+  onData: (schedules: Record<string, ScheduleData>) => void,
+  onError?: (error: Error) => void
+): Unsubscribe {
+  const path = `users/${uid}/schedules`;
+  const q = query(
+    collection(db, path),
+    where('ownerId', '==', uid),
+    limit(200)
+  );
+  return onSnapshot(
+    q,
+    (snap) => {
+      onData(parseSchedulesSnapshot(snap));
+    },
+    (error) => {
+      try {
+        handleFirestoreError(error, OperationType.LIST, path);
+      } catch (wrapped) {
+        if (onError) {
+          onError(wrapped instanceof Error ? wrapped : new Error(String(wrapped)));
+        }
+      }
+    }
+  );
 }
 
 export async function saveDailyScheduleToFirestore(
