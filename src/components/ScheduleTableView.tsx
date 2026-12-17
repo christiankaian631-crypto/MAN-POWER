@@ -3,6 +3,7 @@ import {
   AlertTriangle,
   Check,
   Download,
+  Info,
   Minus,
   Plus,
   Printer,
@@ -51,10 +52,12 @@ interface ScheduleTableViewProps {
   onUpdateNotes: (notes: string) => void;
   onResetDefault: () => void;
   hasUnsavedChanges: boolean;
+  hasFilledForm: boolean;
   isSubmitting: boolean;
+  isDeletingSchedule: boolean;
   submitFeedback: string;
   onSubmitSchedule: () => void;
-  onDiscardDraft: () => void;
+  onDeleteScheduleForm: () => void;
 }
 
 export function ScheduleTableView({
@@ -72,12 +75,15 @@ export function ScheduleTableView({
   onUpdateNotes,
   onResetDefault,
   hasUnsavedChanges,
+  hasFilledForm,
   isSubmitting,
+  isDeletingSchedule,
   submitFeedback,
   onSubmitSchedule,
-  onDiscardDraft,
+  onDeleteScheduleForm,
 }: ScheduleTableViewProps) {
   const [copiedExcel, setCopiedExcel] = useState(false);
+  const [confirmingDelete, setConfirmingDelete] = useState(false);
   const metrics = computeScheduleMetrics(schedule);
   const validation = evaluateDivisionFulfillment(outletConfig, schedule);
 
@@ -331,17 +337,48 @@ export function ScheduleTableView({
           )}
         </div>
 
+        {/* Petunjuk Penginputan */}
+        <div className="no-print border-b border-sky-200 bg-sky-50/70 px-5 py-3 flex items-start gap-2.5 text-xs text-slate-700">
+          <Info className="h-4 w-4 text-sky-700 shrink-0 mt-0.5" aria-hidden="true" />
+          <div className="space-y-1">
+            <p className="font-semibold text-sky-950">Petunjuk Penginputan Working Schedule:</p>
+            <ul className="list-disc pl-4 space-y-0.5 text-slate-700">
+              <li>
+                <span className="font-semibold text-indigo-900">Ubah jam shift setiap menambah gelombang shift</span> (klik kotak jam masuk &amp; pulang pada header gelombang agar tidak sama).
+              </li>
+              <li>
+                <span className="font-semibold text-rose-800">Jadwal OFF &amp; SICK bisa langsung ditentukan setiap tanggal</span> di menu <span className="font-semibold">Man Power Divisi</span> atau pada kartu Pengurang di atas.
+              </li>
+              <li>
+                <span className="font-semibold text-teal-900">Isi Man Power sesuai jumlah man power Anda di setiap divisi</span> pada menu <span className="font-semibold">Man Power Divisi</span> agar validasi kuota akurat.
+              </li>
+            </ul>
+          </div>
+        </div>
+
         {/* Responsive High-Density Table */}
         <div className="overflow-x-auto">
           <table className="w-full border-collapse text-left text-sm">
             <thead>
-              <tr className="border-b border-slate-200 bg-slate-50 text-xs font-semibold text-slate-600">
-                <th className="py-2.5 pl-5 pr-3 whitespace-nowrap">Jam Shift</th>
-                <th className="py-2.5 px-3 whitespace-nowrap">Posisi / Role</th>
-                <th className="py-2.5 px-3 whitespace-nowrap">Kategori</th>
-                <th className="py-2.5 px-3 text-right whitespace-nowrap">Jumlah MP</th>
-                <th className="py-2.5 px-3 whitespace-nowrap">Nama Staff / PIC (Opsional)</th>
-                <th className="no-print py-2.5 pl-3 pr-5 text-right whitespace-nowrap">Aksi</th>
+              <tr className="text-xs font-bold">
+                <th className="py-2.5 pl-5 pr-3 whitespace-nowrap bg-indigo-50 text-indigo-900 border-b-2 border-indigo-200">
+                  Jam Shift
+                </th>
+                <th className="py-2.5 px-3 whitespace-nowrap bg-teal-50 text-teal-900 border-b-2 border-teal-200">
+                  Posisi / Role
+                </th>
+                <th className="py-2.5 px-3 whitespace-nowrap bg-amber-50 text-amber-900 border-b-2 border-amber-200">
+                  Kategori
+                </th>
+                <th className="py-2.5 px-3 text-right whitespace-nowrap bg-emerald-50 text-emerald-900 border-b-2 border-emerald-200">
+                  Jumlah MP
+                </th>
+                <th className="py-2.5 px-3 whitespace-nowrap bg-sky-50 text-sky-900 border-b-2 border-sky-200">
+                  Nama Staff / PIC (Opsional)
+                </th>
+                <th className="no-print py-2.5 pl-3 pr-5 text-right whitespace-nowrap bg-slate-100 text-slate-700 border-b-2 border-slate-300">
+                  Aksi
+                </th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-200">
@@ -446,21 +483,52 @@ export function ScheduleTableView({
               )}
             </div>
 
-            <div className="flex items-center gap-2">
-              {hasUnsavedChanges && (
-                <button
-                  type="button"
-                  onClick={onDiscardDraft}
-                  disabled={isSubmitting}
-                  className="rounded-md border border-slate-200 bg-white px-3 py-2 text-xs font-medium text-slate-600 hover:bg-slate-50 disabled:opacity-50 transition-colors cursor-pointer"
-                >
-                  Batalkan Draf
-                </button>
+            <div className="flex flex-wrap items-center gap-2">
+              {hasFilledForm && (
+                confirmingDelete ? (
+                  <div className="inline-flex items-center gap-1.5 rounded-md border border-rose-300 bg-rose-50 px-2.5 py-1.5 text-xs">
+                    <span className="font-semibold text-rose-900">
+                      Hapus form tanggal ini?
+                    </span>
+                    <button
+                      type="button"
+                      disabled={isDeletingSchedule || isSubmitting}
+                      onClick={() => {
+                        setConfirmingDelete(false);
+                        onDeleteScheduleForm();
+                      }}
+                      className="rounded bg-rose-700 px-2.5 py-1 font-semibold text-white hover:bg-rose-800 disabled:opacity-50 cursor-pointer"
+                    >
+                      {isDeletingSchedule ? 'Menghapus...' : 'Ya, Hapus'}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={isDeletingSchedule}
+                      onClick={() => setConfirmingDelete(false)}
+                      className="rounded border border-slate-200 bg-white px-2 py-1 font-medium text-slate-700 hover:bg-slate-50 cursor-pointer"
+                    >
+                      Batal
+                    </button>
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => setConfirmingDelete(true)}
+                    disabled={isSubmitting || isDeletingSchedule}
+                    className="inline-flex items-center gap-1.5 rounded-md border border-rose-200 bg-white px-3 py-2 text-xs font-semibold text-rose-700 hover:bg-rose-50 disabled:opacity-50 transition-colors cursor-pointer"
+                    title="Hapus draf / form pada tanggal yang sedang diisi ini saja"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>
+                      {hasUnsavedChanges ? 'Hapus Draf Tanggal Ini' : 'Hapus Form Tanggal Ini'}
+                    </span>
+                  </button>
+                )
               )}
               <button
                 type="button"
                 onClick={onSubmitSchedule}
-                disabled={isSubmitting}
+                disabled={isSubmitting || isDeletingSchedule}
                 className="inline-flex items-center gap-2 rounded-md bg-teal-700 px-4 py-2 text-xs font-semibold text-white hover:bg-teal-800 disabled:opacity-60 transition-colors whitespace-nowrap cursor-pointer"
               >
                 <Send className="h-3.5 w-3.5" aria-hidden="true" />
@@ -616,7 +684,8 @@ function ShiftGroupRows({
                   onChange={(e) =>
                     onUpdateShiftField(shiftId, 'startTime', e.target.value)
                   }
-                  className="w-14 bg-transparent border-b border-transparent hover:border-slate-300 focus:border-teal-700 focus:outline-none font-mono font-bold text-slate-900"
+                  className="w-16 rounded border border-indigo-200 bg-white px-1.5 py-0.5 text-center font-mono font-bold text-indigo-950 focus:border-teal-700 focus:outline-none"
+                  title="Klik untuk ubah jam masuk shift"
                 />
               </span>
               <span className="text-slate-400">–</span>
@@ -628,8 +697,12 @@ function ShiftGroupRows({
                   onUpdateShiftField(shiftId, 'endTime', e.target.value)
                 }
                 placeholder="17.00"
-                className="w-14 bg-transparent border-b border-transparent hover:border-slate-300 focus:border-teal-700 focus:outline-none font-mono text-slate-600"
+                className="w-16 rounded border border-indigo-200 bg-white px-1.5 py-0.5 text-center font-mono text-indigo-900 focus:border-teal-700 focus:outline-none"
+                title="Klik untuk ubah jam pulang shift"
               />
+              <span className="no-print text-[11px] font-medium text-indigo-700">
+                (Ubah jam shift)
+              </span>
               <span aria-hidden="true" className="text-slate-300">
                 ·
               </span>

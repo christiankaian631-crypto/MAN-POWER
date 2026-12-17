@@ -337,3 +337,16 @@ export async function saveDailyScheduleToFirestore(
     handleFirestoreError(error, OperationType.WRITE, path);
   }
 }
+
+export async function deleteDailyScheduleFromFirestore(
+  uid: string,
+  scheduleId: string
+): Promise<void> {
+  const path = `users/${uid}/schedules/${scheduleId}`;
+  try {
+    await deleteDoc(doc(db, 'users', uid, 'schedules', scheduleId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+

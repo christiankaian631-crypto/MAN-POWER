@@ -1,17 +1,7 @@
-import { useState } from 'react';
-import {
-  ArrowLeftRight,
-  Calendar,
-  Cloud,
-  LogOut,
-  Plus,
-  Sparkles,
-  X,
-} from 'lucide-react';
+import { Calendar, Cloud, Lock, LogOut, Sparkles } from 'lucide-react';
 import { User } from 'firebase/auth';
 import { OutletConfig, OutletId, ScheduleData } from '../types/schedule';
 import {
-  DEFAULT_MIN_OUTLET_MP,
   computeOutletQuotaMetrics,
   computeScheduleMetrics,
   formatDateKeyToLabel,
@@ -23,13 +13,10 @@ interface OutletDateBarProps {
   selectedDateKey: string;
   onChangeDateKey: (dateKey: string) => void;
   selectedOutletId: OutletId;
-  onSelectOutlet: (outletId: OutletId) => void;
-  onSwitchOutletScreen: () => void;
   outletConfigs: Record<OutletId, OutletConfig>;
   schedulesMap: Record<string, ScheduleData>;
   draftScheduleIds: Set<string>;
   onApplyQuotaTemplate: () => void;
-  onAddOutlet: (outletName: string, minOutletMp: number) => void;
   user: User;
   syncState: 'live' | 'saving' | 'saved' | 'error';
   onSignOutGoogle: () => void;
@@ -39,60 +26,29 @@ export function OutletDateBar({
   selectedDateKey,
   onChangeDateKey,
   selectedOutletId,
-  onSelectOutlet,
-  onSwitchOutletScreen,
   outletConfigs,
   schedulesMap,
   draftScheduleIds,
   onApplyQuotaTemplate,
-  onAddOutlet,
   user,
   syncState,
   onSignOutGoogle,
 }: OutletDateBarProps) {
-  const [isAddingOutlet, setIsAddingOutlet] = useState(false);
-  const [newOutletName, setNewOutletName] = useState('');
-  const [newOutletMinMp, setNewOutletMinMp] = useState(DEFAULT_MIN_OUTLET_MP);
-  const [formError, setFormError] = useState('');
-
   const orderedOutlets = getOrderedOutlets(outletConfigs);
+  const activeOutlet =
+    outletConfigs[selectedOutletId] || orderedOutlets[0];
 
   const scheduledOutletsCount = orderedOutlets.filter((o) => {
     const doc = schedulesMap[makeScheduleId(selectedDateKey, o.outletId)];
     return doc && computeScheduleMetrics(doc).totalMp > 0;
   }).length;
 
-  const handleSubmitNewOutlet = (e: React.FormEvent) => {
-    e.preventDefault();
-    const trimmed = newOutletName.trim();
-    if (!trimmed) {
-      setFormError('Nama outlet wajib diisi.');
-      return;
-    }
-    if (trimmed.length > 80) {
-      setFormError('Nama outlet maksimal 80 karakter.');
-      return;
-    }
-    const isDuplicate = orderedOutlets.some(
-      (o) => o.outletName.trim().toLowerCase() === trimmed.toLowerCase()
-    );
-    if (isDuplicate) {
-      setFormError('Nama outlet sudah ada.');
-      return;
-    }
-    onAddOutlet(trimmed, newOutletMinMp);
-    setNewOutletName('');
-    setNewOutletMinMp(DEFAULT_MIN_OUTLET_MP);
-    setFormError('');
-    setIsAddingOutlet(false);
-  };
-
   return (
     <section
-      aria-label="Pemilihan Tanggal, Outlet, dan Sinkronisasi"
+      aria-label="Pemilihan Tanggal, Outlet Terkunci, dan Sinkronisasi"
       className="no-print border border-slate-200 bg-white rounded-lg overflow-hidden"
     >
-      {/* Top Row: Date Picker + Quick Template + Tambah Outlet + Switch Outlet + Cloud Sync */}
+      {/* Top Row: Date Picker + Quick Template + Locked Outlet Badge + Cloud Sync */}
       <div className="flex flex-wrap items-center justify-between gap-4 border-b border-slate-200 px-4 py-3 sm:px-5">
         <div className="flex flex-wrap items-center gap-3">
           <div className="flex items-center gap-2">
@@ -126,30 +82,13 @@ export function OutletDateBar({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          <button
-            type="button"
-            onClick={onSwitchOutletScreen}
-            className="inline-flex items-center gap-1.5 rounded-md border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-semibold text-slate-800 hover:bg-slate-100 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+          <div
+            className="inline-flex items-center gap-1.5 rounded-md border border-teal-200 bg-teal-50 px-3 py-1.5 text-xs font-semibold text-teal-900 whitespace-nowrap shrink-0"
+            title="Outlet terkunci selama sesi login ini agar tidak salah mengisi outlet lain. Keluar akun untuk memilih outlet lain."
           >
-            <ArrowLeftRight className="h-3.5 w-3.5 text-teal-700" aria-hidden="true" />
-            <span>Ganti Outlet</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => {
-              setIsAddingOutlet((prev) => !prev);
-              setFormError('');
-            }}
-            className={`inline-flex items-center gap-1.5 rounded-md border px-3 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-              isAddingOutlet
-                ? 'border-teal-700 bg-teal-50 text-teal-900'
-                : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50 hover:border-slate-300'
-            }`}
-          >
-            <Plus className="h-3.5 w-3.5 text-teal-700" aria-hidden="true" />
-            <span>Tambah Outlet</span>
-          </button>
+            <Lock className="h-3.5 w-3.5 text-teal-700" aria-hidden="true" />
+            <span>Terkunci: {activeOutlet?.outletName || selectedOutletId}</span>
+          </div>
 
           <button
             type="button"
@@ -189,7 +128,7 @@ export function OutletDateBar({
               type="button"
               onClick={onSignOutGoogle}
               className="inline-flex items-center gap-1 rounded-md border border-slate-200 px-2.5 py-1.5 text-xs font-medium text-slate-600 hover:text-slate-900 hover:bg-slate-50 transition-colors whitespace-nowrap cursor-pointer"
-              title="Keluar dari akun Google"
+              title="Keluar dari akun Google untuk mengganti akun atau outlet"
             >
               <LogOut className="h-3 w-3" aria-hidden="true" />
               <span>Keluar</span>
@@ -198,87 +137,9 @@ export function OutletDateBar({
         </div>
       </div>
 
-      {/* Inline Add Outlet Bar */}
-      {isAddingOutlet && (
-        <form
-          onSubmit={handleSubmitNewOutlet}
-          className="border-b border-slate-200 bg-teal-50/40 px-4 py-3 sm:px-5 flex flex-wrap items-end gap-3"
-        >
-          <div className="flex-1 min-w-[200px]">
-            <label
-              htmlFor="new-outlet-name"
-              className="block text-[11px] font-semibold text-slate-700 mb-1"
-            >
-              Nama Outlet Baru
-            </label>
-            <input
-              id="new-outlet-name"
-              type="text"
-              autoFocus
-              maxLength={80}
-              value={newOutletName}
-              onChange={(e) => {
-                setNewOutletName(e.target.value);
-                if (formError) setFormError('');
-              }}
-              placeholder="Contoh: SH GRAND INDONESIA"
-              className="w-full rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-900 placeholder:text-slate-400 focus:border-teal-700 focus:outline-none"
-            />
-          </div>
-
-          <div className="w-32">
-            <label
-              htmlFor="new-outlet-min-mp"
-              className="block text-[11px] font-semibold text-slate-700 mb-1"
-            >
-              Min. MP Outlet
-            </label>
-            <input
-              id="new-outlet-min-mp"
-              type="number"
-              min={0}
-              max={500}
-              value={newOutletMinMp}
-              onChange={(e) =>
-                setNewOutletMinMp(
-                  Math.max(0, Math.min(500, parseInt(e.target.value || '0', 10) || 0))
-                )
-              }
-              className="w-full rounded-md border border-slate-300 bg-white px-3 py-1.5 font-mono tabular-nums text-xs font-bold text-slate-900 focus:border-teal-700 focus:outline-none"
-            />
-          </div>
-
-          <div className="flex items-center gap-2">
-            <button
-              type="submit"
-              className="inline-flex items-center gap-1.5 rounded-md bg-teal-700 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-teal-800 transition-colors cursor-pointer"
-            >
-              <Plus className="h-3.5 w-3.5" aria-hidden="true" />
-              <span>Simpan Outlet</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                setIsAddingOutlet(false);
-                setFormError('');
-              }}
-              className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-600 hover:bg-slate-50 transition-colors cursor-pointer"
-            >
-              <X className="h-3.5 w-3.5" aria-hidden="true" />
-              <span>Batal</span>
-            </button>
-          </div>
-
-          {formError && (
-            <p className="w-full text-xs font-medium text-rose-700">{formError}</p>
-          )}
-        </form>
-      )}
-
-      {/* Bottom Row: Dynamic Outlet Switcher Grid */}
+      {/* Bottom Row: Locked Outlet Status Grid (Cannot switch to other outlets) */}
       <div
-        role="tablist"
-        aria-label="Pilih Outlet"
+        aria-label="Status Outlet Terkunci"
         className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-[repeat(auto-fill,minmax(160px,1fr))] gap-px bg-slate-200"
       >
         {orderedOutlets.map((outletCfg) => {
@@ -296,37 +157,47 @@ export function OutletDateBar({
             <button
               key={outletCfg.outletId}
               type="button"
-              role="tab"
-              aria-selected={isSelected}
-              onClick={() => onSelectOutlet(outletCfg.outletId)}
-              className={`px-3 py-2.5 text-left transition-colors cursor-pointer focus-visible:outline-2 focus-visible:outline-inset focus-visible:outline-teal-700 ${
+              disabled={!isSelected}
+              aria-current={isSelected ? 'true' : undefined}
+              title={
                 isSelected
-                  ? 'bg-teal-700 text-white'
-                  : 'bg-white hover:bg-slate-50 text-slate-800'
+                  ? `Outlet aktif: ${outletCfg.outletName}`
+                  : `Terkunci: Anda sedang mengisi ${activeOutlet?.outletName || 'outlet terpilih'} dan tidak dapat mengisi outlet lain`
+              }
+              className={`px-3 py-2.5 text-left transition-colors ${
+                isSelected
+                  ? 'bg-teal-700 text-white cursor-default'
+                  : 'bg-slate-50 text-slate-400 opacity-75 cursor-not-allowed'
               }`}
             >
               <div className="flex items-center justify-between gap-1.5">
                 <span className="font-display text-xs font-bold tracking-tight truncate">
                   {outletCfg.outletName}
                 </span>
-                {hasDraft && (
-                  <span
-                    title="Ada draf belum di-submit"
-                    className={`text-[10px] font-mono font-bold shrink-0 ${
-                      isSelected ? 'text-amber-200' : 'text-amber-700'
-                    }`}
-                  >
-                    • Draf
-                  </span>
+                {isSelected ? (
+                  hasDraft && (
+                    <span
+                      title="Ada draf belum di-submit"
+                      className="text-[10px] font-mono font-bold shrink-0 text-amber-200"
+                    >
+                      • Draf
+                    </span>
+                  )
+                ) : (
+                  <Lock className="h-3 w-3 shrink-0 text-slate-400" aria-hidden="true" />
                 )}
               </div>
               <div
                 className={`mt-1 font-mono tabular-nums text-[11px] flex items-center justify-between ${
-                  isSelected ? 'text-teal-100' : 'text-slate-500'
+                  isSelected ? 'text-teal-100' : 'text-slate-400'
                 }`}
               >
                 <span>
-                  {schedMp > 0 ? `${schedMp} MP terjadwal` : 'Belum diatur'}
+                  {isSelected
+                    ? schedMp > 0
+                      ? `${schedMp} MP terjadwal`
+                      : 'Belum diatur'
+                    : 'Terkunci'}
                 </span>
                 <span className={isSelected ? 'text-teal-200' : 'text-slate-400'}>
                   /{quotaTarget}
@@ -339,4 +210,3 @@ export function OutletDateBar({
     </section>
   );
 }
-

@@ -52,7 +52,18 @@ export function ImportWaTextView({
     selectedOutletId,
     outletConfigs
   );
-  const parsedMetrics = parsed ? computeScheduleMetrics(parsed) : null;
+  const activeOutletName =
+    outletConfigs[selectedOutletId]?.outletName || selectedOutletId;
+  const lockedParsed: ScheduleData | null = parsed
+    ? {
+        ...parsed,
+        outletId: selectedOutletId,
+        outlet: activeOutletName,
+      }
+    : null;
+  const isDifferentOutletInText =
+    Boolean(parsed) && parsed?.outletId !== selectedOutletId;
+  const parsedMetrics = lockedParsed ? computeScheduleMetrics(lockedParsed) : null;
 
   return (
     <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 items-start">
@@ -64,7 +75,7 @@ export function ImportWaTextView({
               Impor dari Teks WhatsApp
             </h2>
             <p className="mt-0.5 text-xs text-slate-500">
-              Tempel teks jadwal WA untuk langsung disimpan ke tanggal &amp; outlet terkait
+              Tempel teks jadwal WA untuk diterapkan ke outlet terkunci: {activeOutletName}
             </p>
           </div>
           <button
@@ -96,14 +107,21 @@ export function ImportWaTextView({
               Hasil Pembacaan Jadwal
             </h2>
             <p className="mt-0.5 text-xs text-slate-500">
-              Pratinjau struktur tabel sebelum diterapkan ke tanggal {selectedDateKey}
+              Pratinjau struktur tabel sebelum diterapkan ke tanggal {selectedDateKey} ({activeOutletName})
             </p>
           </div>
         </div>
 
         <div className="p-5">
-          {parsed && parsedMetrics ? (
+          {lockedParsed && parsedMetrics ? (
             <div className="space-y-4">
+              {isDifferentOutletInText && (
+                <div className="rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-900">
+                  Teks WA menyebut <strong>{parsed?.outlet}</strong>, namun sesi Anda terkunci pada{' '}
+                  <strong>{activeOutletName}</strong> sehingga data hanya diterapkan ke {activeOutletName}.
+                </div>
+              )}
+
               <div className="flex items-start gap-2.5 rounded-md border border-emerald-200 bg-emerald-50/70 p-3 text-xs text-emerald-900">
                 <CheckCircle2
                   className="h-4 w-4 text-emerald-700 shrink-0 mt-0.5"
@@ -111,12 +129,12 @@ export function ImportWaTextView({
                 />
                 <div>
                   <span className="font-semibold">
-                    {parsed.outlet} · {parsed.dateLabel}
+                    {lockedParsed.outlet} · {lockedParsed.dateLabel}
                   </span>
                   <div className="mt-0.5 font-mono tabular-nums text-emerald-800">
                     {parsedMetrics.staffInCharge} Staff +{' '}
                     {parsedMetrics.casualCount} Casual = {parsedMetrics.totalMp}{' '}
-                    Total MP ({parsed.shifts.length} gelombang)
+                    Total MP ({lockedParsed.shifts.length} gelombang)
                   </div>
                 </div>
               </div>
@@ -132,7 +150,7 @@ export function ImportWaTextView({
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-200">
-                    {parsed.shifts.flatMap((shift) =>
+                    {lockedParsed.shifts.flatMap((shift) =>
                       shift.roles.map((r) => (
                         <tr key={r.id}>
                           <td className="py-2 px-3 font-mono tabular-nums font-medium text-slate-700">
@@ -164,10 +182,10 @@ export function ImportWaTextView({
 
               <button
                 type="button"
-                onClick={() => onApplyParsedSchedule(parsed)}
+                onClick={() => onApplyParsedSchedule(lockedParsed)}
                 className="w-full inline-flex items-center justify-center gap-2 rounded-md bg-teal-700 px-4 py-2.5 text-sm font-semibold text-white hover:bg-teal-800 transition-colors cursor-pointer"
               >
-                <span>Terapkan ke {parsed.outlet}</span>
+                <span>Terapkan ke {lockedParsed.outlet}</span>
                 <ArrowRight className="h-4 w-4" aria-hidden="true" />
               </button>
             </div>

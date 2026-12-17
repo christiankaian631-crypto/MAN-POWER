@@ -208,7 +208,7 @@ export function AuthOutletGate({
                 Pilih Outlet Sebelum Mengisi Data
               </h1>
               <p className="mt-0.5 text-xs text-slate-600">
-                Verifikasi tanggal dan outlet tujuan agar pengisian jadwal tidak salah tempat.
+                Outlet yang Anda pilih akan dikunci selama sesi ini sehingga Anda tidak dapat mengisi data outlet lain.
               </p>
             </div>
 

@@ -16,7 +16,7 @@ import { TopBar } from './components/TopBar';
 import { WhatsAppTemplatePanel } from './components/WhatsAppTemplatePanel';
 import {
   auth,
-  deleteOutletConfigFromFirestore,
+  deleteDailyScheduleFromFirestore,
   saveDailyScheduleToFirestore,
   saveOutletConfigToFirestore,
   signInWithGoogle,
@@ -48,12 +48,26 @@ import {
   generateMultiOutletWhatsAppText,
   generateOutletAllDatesWhatsAppText,
   generateWhatsAppText,
-  isDefaultOutletId,
+  hasScheduleContent,
   makeScheduleId,
 } from './utils/scheduleDefaults';
 
 const STORAGE_DRAFT_SCHEDULES_KEY = 'justus_shiftdesk_draft_schedules_v4';
 const STORAGE_DRAFT_CONFIGS_KEY = 'justus_shiftdesk_draft_configs_v4';
+const STORAGE_CLEARED_DEFAULTS_KEY = 'justus_shiftdesk_cleared_defaults_v1';
+
+function loadClearedDefaultIds(): string[] {
+  try {
+    const raw = localStorage.getItem(STORAGE_CLEARED_DEFAULTS_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed)
+      ? parsed.filter((x): x is string => typeof x === 'string')
+      : [];
+  } catch {
+    return [];
+  }
+}
 
 function sanitizeOutletConfig(
   outletId: string,
@@ -238,7 +252,11 @@ function ShiftDeskWorkspace() {
   >('live');
   const [syncError, setSyncError] = useState('');
 
+  const [clearedDefaultIds, setClearedDefaultIds] = useState<string[]>(
+    loadClearedDefaultIds
+  );
   const [isSubmittingSchedule, setIsSubmittingSchedule] = useState(false);
+  const [isDeletingSchedule, setIsDeletingSchedule] = useState(false);
   const [scheduleSubmitFeedback, setScheduleSubmitFeedback] = useState('');
   const [isSubmittingDivision, setIsSubmittingDivision] = useState(false);
   const [divisionSubmitFeedback, setDivisionSubmitFeedback] = useState('');
@@ -319,6 +337,17 @@ function ShiftDeskWorkspace() {
     }
   }, [draftSchedulesMap]);
 
+  useEffect(() => {
+    try {
+      localStorage.setItem(
+        STORAGE_CLEARED_DEFAULTS_KEY,
+        JSON.stringify(clearedDefaultIds)
+      );
+    } catch {
+      // Ignore quota errors
+    }
+  }, [clearedDefaultIds]);
+
   const outletConfigs = useMemo<Record<OutletId, OutletConfig>>(
     () => ({
       ...DEFAULT_OUTLET_CONFIGS,
@@ -330,12 +359,15 @@ function ShiftDeskWorkspace() {
 
   const schedulesMap = useMemo<Record<string, ScheduleData>>(() => {
     const defaultId = makeScheduleId(DEFAULT_DATE_KEY, 'sh-the-barn');
+    const base: Record<string, ScheduleData> = clearedDefaultIds.includes(defaultId)
+      ? {}
+      : { [defaultId]: DEFAULT_SCHEDULE };
     return {
-      [defaultId]: DEFAULT_SCHEDULE,
+      ...base,
       ...cloudSchedulesMap,
       ...draftSchedulesMap,
     };
-  }, [cloudSchedulesMap, draftSchedulesMap]);
+  }, [cloudSchedulesMap, draftSchedulesMap, clearedDefaultIds]);
 
   const draftScheduleIds = useMemo(
     () => new Set(Object.keys(draftSchedulesMap)),
@@ -350,6 +382,10 @@ function ShiftDeskWorkspace() {
     createBlankSchedule(selectedDateKey, activeOutletConfig);
 
   const hasUnsavedSchedule = Boolean(draftSchedulesMap[scheduleId]);
+  const hasFilledForm =
+    hasScheduleContent(currentSchedule) ||
+    Boolean(draftSchedulesMap[scheduleId]) ||
+    Boolean(cloudSchedulesMap[scheduleId]);
   const hasUnsavedDivisionConfig = Boolean(draftOutletConfigs[selectedOutletId]);
   const hasUnsavedDivisionChanges =
     hasUnsavedDivisionConfig || hasUnsavedSchedule;
@@ -359,10 +395,11 @@ function ShiftDeskWorkspace() {
   ) => {
     setScheduleSubmitFeedback('');
     setDraftSchedulesMap((prev) => {
+      const defaultId = makeScheduleId(DEFAULT_DATE_KEY, 'sh-the-barn');
       const base =
         prev[scheduleId] ||
         cloudSchedulesMap[scheduleId] ||
-        (scheduleId === makeScheduleId(DEFAULT_DATE_KEY, 'sh-the-barn')
+        (scheduleId === defaultId && !clearedDefaultIds.includes(defaultId)
           ? DEFAULT_SCHEDULE
           : createBlankSchedule(selectedDateKey, activeOutletConfig));
       const updated = updater(base);
@@ -426,14 +463,53 @@ function ShiftDeskWorkspace() {
     }
   };
 
-  const handleDiscardScheduleDraft = () => {
-    setDraftSchedulesMap((prev) => {
-      if (!prev[scheduleId]) return prev;
-      const next = { ...prev };
-      delete next[scheduleId];
-      return next;
-    });
+  const handleDeleteScheduleForm = async () => {
+    if (!hasFilledForm) return;
+    const defaultId = makeScheduleId(DEFAULT_DATE_KEY, 'sh-the-barn');
+    const hadCloud = Boolean(cloudSchedulesMap[scheduleId]);
+
+    setIsDeletingSchedule(true);
     setScheduleSubmitFeedback('');
+
+    try {
+      if (hadCloud && user) {
+        setSyncState('saving');
+        await deleteDailyScheduleFromFirestore(user.uid, scheduleId);
+        setCloudSchedulesMap((prev) => {
+          if (!prev[scheduleId]) return prev;
+          const next = { ...prev };
+          delete next[scheduleId];
+          return next;
+        });
+        setSyncState('saved');
+        setSyncError('');
+      }
+
+      setDraftSchedulesMap((prev) => {
+        if (!prev[scheduleId]) return prev;
+        const next = { ...prev };
+        delete next[scheduleId];
+        return next;
+      });
+
+      if (scheduleId === defaultId) {
+        setClearedDefaultIds((prev) =>
+          prev.includes(defaultId) ? prev : [...prev, defaultId]
+        );
+      }
+
+      setScheduleSubmitFeedback(
+        `Form tanggal ${currentSchedule.dateLabel || selectedDateKey} berhasil dihapus.`
+      );
+      window.setTimeout(() => setScheduleSubmitFeedback(''), 3500);
+    } catch (err) {
+      setSyncState('error');
+      setSyncError(
+        err instanceof Error ? err.message : 'Gagal menghapus form tanggal.'
+      );
+    } finally {
+      setIsDeletingSchedule(false);
+    }
   };
 
   const handleSubmitDivisionData = async () => {
@@ -511,32 +587,6 @@ function ShiftDeskWorkspace() {
           setSyncState('error');
           setSyncError(err instanceof Error ? err.message : 'Gagal menyimpan outlet.');
         });
-    }
-  };
-
-  const handleRemoveCustomOutlet = async (outletId: OutletId) => {
-    if (isDefaultOutletId(outletId)) return;
-    setDraftOutletConfigs((prev) => {
-      const next = { ...prev };
-      delete next[outletId];
-      return next;
-    });
-    setCloudOutletConfigs((prev) => {
-      const next = { ...prev };
-      delete next[outletId];
-      return next;
-    });
-    if (selectedOutletId === outletId) {
-      setSelectedOutletId('sh-the-barn');
-    }
-    if (user) {
-      setSyncState('saving');
-      try {
-        await deleteOutletConfigFromFirestore(user.uid, outletId);
-        setSyncState('saved');
-      } catch {
-        setSyncState('error');
-      }
     }
   };
 
@@ -881,10 +931,12 @@ function ShiftDeskWorkspace() {
   };
 
   const handleResetDefault = () => {
+    const defaultId = makeScheduleId(DEFAULT_DATE_KEY, 'sh-the-barn');
     if (
       selectedDateKey === DEFAULT_DATE_KEY &&
       selectedOutletId === 'sh-the-barn'
     ) {
+      setClearedDefaultIds((prev) => prev.filter((id) => id !== defaultId));
       updateCurrentSchedule(() => DEFAULT_SCHEDULE);
     } else {
       updateCurrentSchedule(() =>
@@ -894,10 +946,14 @@ function ShiftDeskWorkspace() {
   };
 
   const handleApplyParsedSchedule = (parsed: ScheduleData) => {
-    const targetId = makeScheduleId(parsed.dateKey, parsed.outletId);
-    setDraftSchedulesMap((prev) => ({ ...prev, [targetId]: parsed }));
-    setSelectedDateKey(parsed.dateKey);
-    setSelectedOutletId(parsed.outletId);
+    const lockedSchedule: ScheduleData = {
+      ...parsed,
+      outletId: activeOutletConfig.outletId,
+      outlet: activeOutletConfig.outletName,
+    };
+    const targetId = makeScheduleId(lockedSchedule.dateKey, activeOutletConfig.outletId);
+    setDraftSchedulesMap((prev) => ({ ...prev, [targetId]: lockedSchedule }));
+    setSelectedDateKey(lockedSchedule.dateKey);
     setActiveTab('overview');
   };
 
@@ -1094,18 +1150,15 @@ function ShiftDeskWorkspace() {
           </div>
         )}
 
-        {/* Date Picker, Outlet Switcher & Cloud Sync Bar */}
+        {/* Date Picker, Locked Outlet & Cloud Sync Bar */}
         <OutletDateBar
           selectedDateKey={selectedDateKey}
           onChangeDateKey={setSelectedDateKey}
           selectedOutletId={selectedOutletId}
-          onSelectOutlet={setSelectedOutletId}
-          onSwitchOutletScreen={() => setHasConfirmedOutlet(false)}
           outletConfigs={outletConfigs}
           schedulesMap={schedulesMap}
           draftScheduleIds={draftScheduleIds}
           onApplyQuotaTemplate={handleApplyQuotaTemplate}
-          onAddOutlet={handleAddOutlet}
           user={user}
           syncState={syncState}
           onSignOutGoogle={handleSignOut}
@@ -1138,10 +1191,12 @@ function ShiftDeskWorkspace() {
               onUpdateNotes={(notes) => handleUpdateField('notes', notes)}
               onResetDefault={handleResetDefault}
               hasUnsavedChanges={hasUnsavedSchedule}
+              hasFilledForm={hasFilledForm}
               isSubmitting={isSubmittingSchedule}
+              isDeletingSchedule={isDeletingSchedule}
               submitFeedback={scheduleSubmitFeedback}
               onSubmitSchedule={handleSubmitSchedule}
-              onDiscardDraft={handleDiscardScheduleDraft}
+              onDeleteScheduleForm={handleDeleteScheduleForm}
             />
 
             <div className="xl:sticky xl:top-20">
@@ -1168,7 +1223,6 @@ function ShiftDeskWorkspace() {
           <DivisionManpowerPanel
             selectedDateKey={selectedDateKey}
             selectedOutletId={selectedOutletId}
-            onSelectOutlet={setSelectedOutletId}
             outletConfigs={outletConfigs}
             schedulesMap={schedulesMap}
             currentSchedule={currentSchedule}
@@ -1181,7 +1235,6 @@ function ShiftDeskWorkspace() {
             onRemoveDivision={handleRemoveDivision}
             onUpdateDivisionDeduction={handleUpdateDivisionDeduction}
             onApplyQuotaToSchedule={handleApplyQuotaTemplate}
-            onRemoveCustomOutlet={handleRemoveCustomOutlet}
             hasUnsavedDivisionChanges={hasUnsavedDivisionChanges}
             isSubmittingDivision={isSubmittingDivision}
             divisionSubmitFeedback={divisionSubmitFeedback}

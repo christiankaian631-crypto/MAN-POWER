@@ -1118,7 +1118,7 @@ export function generateMultiOutletWhatsAppText(
   return lines.join('\n');
 }
 
-function hasScheduleContent(schedule: ScheduleData): boolean {
+export function hasScheduleContent(schedule: ScheduleData): boolean {
   return (
     schedule.shifts.length > 0 ||
     schedule.offCount > 0 ||
