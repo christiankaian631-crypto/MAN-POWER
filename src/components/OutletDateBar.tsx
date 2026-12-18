@@ -1,4 +1,4 @@
-import { Calendar, Cloud, Lock, LogOut, Sparkles } from 'lucide-react';
+import { Calendar, Cloud, Lock, LogOut, Sparkles, Upload } from 'lucide-react';
 import { User } from 'firebase/auth';
 import { OutletConfig, OutletId, ScheduleData } from '../types/schedule';
 import {
@@ -17,6 +17,7 @@ interface OutletDateBarProps {
   schedulesMap: Record<string, ScheduleData>;
   draftScheduleIds: Set<string>;
   onApplyQuotaTemplate: () => void;
+  onOpenUploadSchedule: () => void;
   user: User;
   syncState: 'live' | 'saving' | 'saved' | 'error';
   onSignOutGoogle: () => void;
@@ -30,6 +31,7 @@ export function OutletDateBar({
   schedulesMap,
   draftScheduleIds,
   onApplyQuotaTemplate,
+  onOpenUploadSchedule,
   user,
   syncState,
   onSignOutGoogle,
@@ -48,7 +50,7 @@ export function OutletDateBar({
       aria-label="Pemilihan Tanggal, Outlet Terkunci, dan Sinkronisasi"
       className="no-print border border-slate-200 bg-white rounded-lg overflow-hidden"
     >
-      {/* Top Row: Date Picker + Quick Template + Locked Outlet Badge + Cloud Sync */}
+      {/* Top Row: Date Picker + Quick Template + Upload Schedule + Locked Outlet Badge + Cloud Sync */}
       <div className="flex flex-wrap items-center justify-between gap-4 border-b border-slate-200 px-4 py-3 sm:px-5">
         <div className="flex flex-wrap items-center gap-3">
           <div className="flex items-center gap-2">
@@ -89,6 +91,16 @@ export function OutletDateBar({
             <Lock className="h-3.5 w-3.5 text-teal-700" aria-hidden="true" />
             <span>Terkunci: {activeOutlet?.outletName || selectedOutletId}</span>
           </div>
+
+          <button
+            type="button"
+            onClick={onOpenUploadSchedule}
+            className="inline-flex items-center gap-1.5 rounded-md border border-indigo-200 bg-indigo-50 px-3 py-1.5 text-xs font-semibold text-indigo-900 hover:bg-indigo-100 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            title="Unggah file jadwal (Excel/CSV/PDF/Gambar) untuk mengisi otomatis setiap shift, divisi, dan data OFF"
+          >
+            <Upload className="h-3.5 w-3.5 text-indigo-700" aria-hidden="true" />
+            <span>Upload Schedule</span>
+          </button>
 
           <button
             type="button"

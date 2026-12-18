@@ -11,6 +11,7 @@ import {
   Send,
   Sheet,
   Trash2,
+  Upload,
 } from 'lucide-react';
 import { OutletConfig, ScheduleData } from '../types/schedule';
 import {
@@ -58,6 +59,7 @@ interface ScheduleTableViewProps {
   submitFeedback: string;
   onSubmitSchedule: () => void;
   onDeleteScheduleForm: () => void;
+  onOpenUploadSchedule: () => void;
 }
 
 export function ScheduleTableView({
@@ -81,6 +83,7 @@ export function ScheduleTableView({
   submitFeedback,
   onSubmitSchedule,
   onDeleteScheduleForm,
+  onOpenUploadSchedule,
 }: ScheduleTableViewProps) {
   const [copiedExcel, setCopiedExcel] = useState(false);
   const [confirmingDelete, setConfirmingDelete] = useState(false);
@@ -163,6 +166,16 @@ export function ScheduleTableView({
           </div>
 
           <div className="no-print flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={onOpenUploadSchedule}
+              className="inline-flex items-center gap-1.5 rounded-md border border-indigo-200 bg-indigo-50 px-3 py-1.5 text-xs font-semibold text-indigo-900 hover:bg-indigo-100 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              title="Unggah file jadwal untuk mengisi otomatis shift, data OFF per divisi, dan tanggal"
+            >
+              <Upload className="h-3.5 w-3.5 text-indigo-700" aria-hidden="true" />
+              <span>Upload Schedule</span>
+            </button>
+
             <button
               type="button"
               onClick={handleCopyExcel}

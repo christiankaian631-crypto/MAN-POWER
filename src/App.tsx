@@ -13,6 +13,7 @@ import { ScheduleTableView } from './components/ScheduleTableView';
 import { ShiftTimelineView } from './components/ShiftTimelineView';
 import { SummaryStrip } from './components/SummaryStrip';
 import { TopBar } from './components/TopBar';
+import { UploadScheduleModal } from './components/UploadScheduleModal';
 import { WhatsAppTemplatePanel } from './components/WhatsAppTemplatePanel';
 import {
   auth,
@@ -260,6 +261,7 @@ function ShiftDeskWorkspace() {
   const [scheduleSubmitFeedback, setScheduleSubmitFeedback] = useState('');
   const [isSubmittingDivision, setIsSubmittingDivision] = useState(false);
   const [divisionSubmitFeedback, setDivisionSubmitFeedback] = useState('');
+  const [isUploadModalOpen, setIsUploadModalOpen] = useState(false);
 
   useEffect(() => {
     void testFirestoreConnection();
@@ -957,6 +959,41 @@ function ShiftDeskWorkspace() {
     setActiveTab('overview');
   };
 
+  const handleApplyUploadedSchedules = (uploadedList: ScheduleData[]) => {
+    if (uploadedList.length === 0) return;
+    const defaultId = makeScheduleId(DEFAULT_DATE_KEY, 'sh-the-barn');
+
+    setDraftSchedulesMap((prev) => {
+      const next = { ...prev };
+      for (const item of uploadedList) {
+        const locked: ScheduleData = {
+          ...item,
+          outletId: activeOutletConfig.outletId,
+          outlet: activeOutletConfig.outletName,
+        };
+        const id = makeScheduleId(locked.dateKey, activeOutletConfig.outletId);
+        next[id] = locked;
+      }
+      return next;
+    });
+
+    if (
+      uploadedList.some(
+        (s) =>
+          makeScheduleId(s.dateKey, activeOutletConfig.outletId) === defaultId
+      )
+    ) {
+      setClearedDefaultIds((prev) => prev.filter((id) => id !== defaultId));
+    }
+
+    setSelectedDateKey(uploadedList[0].dateKey);
+    setActiveTab('overview');
+    setScheduleSubmitFeedback(
+      `${uploadedList.length} tanggal jadwal berhasil diisi otomatis ke draf ${activeOutletConfig.outletName}! Periksa lalu klik Submit.`
+    );
+    window.setTimeout(() => setScheduleSubmitFeedback(''), 5000);
+  };
+
   // Division Quota Handlers
   const handleUpdateQuotaCount = (
     outletId: OutletId,
@@ -1159,6 +1196,7 @@ function ShiftDeskWorkspace() {
           schedulesMap={schedulesMap}
           draftScheduleIds={draftScheduleIds}
           onApplyQuotaTemplate={handleApplyQuotaTemplate}
+          onOpenUploadSchedule={() => setIsUploadModalOpen(true)}
           user={user}
           syncState={syncState}
           onSignOutGoogle={handleSignOut}
@@ -1197,6 +1235,7 @@ function ShiftDeskWorkspace() {
               submitFeedback={scheduleSubmitFeedback}
               onSubmitSchedule={handleSubmitSchedule}
               onDeleteScheduleForm={handleDeleteScheduleForm}
+              onOpenUploadSchedule={() => setIsUploadModalOpen(true)}
             />
 
             <div className="xl:sticky xl:top-20">
@@ -1286,6 +1325,14 @@ function ShiftDeskWorkspace() {
           </span>
         </div>
       </footer>
+
+      <UploadScheduleModal
+        isOpen={isUploadModalOpen}
+        onClose={() => setIsUploadModalOpen(false)}
+        selectedDateKey={selectedDateKey}
+        activeOutletConfig={activeOutletConfig}
+        onApplySchedules={handleApplyUploadedSchedules}
+      />
     </div>
   );
 }
