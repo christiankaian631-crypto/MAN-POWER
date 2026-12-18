@@ -97,14 +97,58 @@ const SCHEDULE_RESPONSE_SCHEMA = {
   required: ['schedules'],
 };
 
+const PHOTO_RESPONSE_SCHEMA = {
+  type: 'object',
+  properties: {
+    detectedOutlet: { type: 'string' },
+    photoQualityNote: {
+      type: 'string',
+      description: 'Ringkasan singkat keterbacaan foto atau rentang tanggal yang terbaca (Bahasa Indonesia)',
+    },
+    schedules: SCHEDULE_RESPONSE_SCHEMA.properties.schedules,
+  },
+  required: ['schedules'],
+};
+
+const PHOTO_VISION_SYSTEM_INSTRUCTION = `Anda adalah AI Vision OCR khusus untuk membaca FOTO JADWAL KERJA (Working Schedule / Roster) restoran/outlet F&B.
+Input Anda adalah FOTO (foto kertas roster yang ditempel/dicetak, foto layar monitor Excel/Sheets, foto papan tulis, atau screenshot tabel jadwal).
+
+LANGKAH PEMBACAAN VISUAL FOTO TABEL YANG WAJIB DIIKUTI:
+1. PETAKAN HEADER KOLOM TANGGAL TERLEBIH DAHULU:
+   - Identifikasi seluruh kolom tanggal dari kiri ke kanan (misal angka 1, 2, 3... atau 09/01, 10/01, atau nama hari + tanggal).
+   - Konversi ke format "YYYY-MM-DD" menggunakan bulan & tahun dari tanggal acuan jika tidak tertulis lengkap di foto.
+   - Jangan sampai kolom tanggal bergeser ke kiri atau ke kanan saat membaca baris di bawahnya!
+2. PETAKAN BARIS DIVISI / POSISI STAFF:
+   - Perhatikan kolom Divisi/Posisi atau header kelompok di foto (sering berupa sel tergabung/merged cell seperti LEADER, GREETER, CASHIER, FOOD CHECKER, WAITER, CASUAL/DW yang berlaku untuk beberapa baris nama di bawahnya sampai header divisi berikutnya).
+   - Abaikan NAMA STAFF; Anda HANYA menghitung jumlah orang (integer) per divisi!
+   - Petakan seluruh posisi ke tepat 6 kategori ini:
+     * "Leader" (isCasual: false) -> Leader, Captain, Floor Leader, Shift Leader, SPV, MOD
+     * "Greeter" (isCasual: false) -> Greeter, Host, Hostess, Receptionist
+     * "Cashier" (isCasual: false) -> Cashier, Kasir
+     * "Food Checker" (isCasual: false) -> Food Checker, Checker, FC, Expediter
+     * "Waiter" (isCasual: false) -> Waiter, Waitress, Server, Service
+     * "Casual" (isCasual: true) -> Casual, DW, Daily Worker, Part Time, Trainee Casual
+3. BACA ISI SEL (FOKUS HANYA PADA JAM MASUK DARI KODE SCHEDULE):
+   - JANGAN terpaku pada awalan/akhiran kode schedule (contoh: "m96", "m12", "M9", "P9", "S12", "C11", dll).
+   - Ambil HANYA JAM MASUK-nya dalam format titik standar:
+     * "m96", "M96", "m9", "M9", "P9", "09" -> startTime "9.00" (endTime "17.00" jika tidak tertulis).
+     * "m12", "M12", "S12", "12" -> startTime "12.00" (endTime "20.00" jika tidak tertulis).
+     * "m10", "M10", "10" -> startTime "10.00" (endTime "18.00").
+     * "m11", "M11", "11" -> startTime "11.00" (endTime "19.00").
+     * "m13", "m14", "m15" -> startTime "13.00", "14.00", "15.00" (+8 jam).
+   - Field "startTime" HARUS selalu berupa jam masuk angka (misal "9.00", "12.00"), TIDAK PERNAH kode mentah seperti "m96".
+   - Gabungkan seluruh orang pada tanggal & jam masuk yang sama menjadi 1 gelombang shift.
+4. DETEKSI OFF / LIBUR & SICK / SAKIT PADA FOTO:
+   - Jika isi sel adalah "0" (angka nol), "O", "OFF", "DO", "L", "LIBUR", "X", "CT", "CUTI", atau "AL": JANGAN masukkan ke shift kerja; hitung ke "divisionDeductions.off" sesuai divisi & tanggalnya.
+   - Jika isi sel adalah "S", "SICK", "SAKIT", atau "SKT": hitung ke "divisionDeductions.sick" sesuai divisi & tanggalnya.
+5. CATATAN KETERBACAAN FOTO:
+   - Isi field "photoQualityNote" dengan ringkasan singkat tanggal & kondisi keterbacaan foto (misal: "Terbaca 7 tanggal (9–15 Jan), tabel cukup jelas." atau beri saran singkat jika bagian tertentu agak buram/terpotong).`;
+
 const SYSTEM_INSTRUCTION = `Anda adalah parser jadwal kerja (Working Schedule / Roster) restoran/outlet F&B.
-Tugas Anda adalah membaca data jadwal dari FOTO jadwal (foto kertas roster, foto layar, screenshot Excel/WA), file JSON, spreadsheet, PDF, atau teks dan mengonversinya menjadi JSON jadwal harian terstruktur.
+Tugas Anda adalah membaca data jadwal dari file JSON, spreadsheet, PDF, atau teks dan mengonversinya menjadi JSON jadwal harian terstruktur.
 
 ATURAN WAJIB:
-1. PEMBACAAN FOTO / GAMBAR JADWAL:
-   - Jika input berupa FOTO/GAMBAR atau PDF jadwal: baca teliti setiap baris divisi/karyawan, kolom tanggal, kode/jam shift, dan tanda OFF/Libur meski foto agak miring, buram sebagian, atau pencahayaan kurang merata.
-   - Selalu keluarkan JSON valid sesuai schema.
-2. FOKUS HANYA PADA JAM MASUK DARI KODE SCHEDULE (ABAIKAN KODE UNIK):
+1. FOKUS HANYA PADA JAM MASUK DARI KODE SCHEDULE (ABAIKAN KODE UNIK):
    - JANGAN terpaku atau bingung dengan huruf awalan/akhiran kode jadwal seperti "m96", "m12", "M9", "P9", "S12", "C11", "M10", "0", dll.
    - Fokus HANYA pada JAM MASUK dari kode tersebut dan ubah ke format jam titik standar (misal "9.00", "10.00", "11.00", "12.00", "13.00", "14.00"):
      * Kode seperti "m96", "M96", "m9", "M9", "P9", "09" -> jam masuk "9.00" (jam pulang default "17.00" jika tidak tertulis).
@@ -114,21 +158,21 @@ ATURAN WAJIB:
      * Kode seperti "m13", "m14", "m15" -> jam masuk "13.00", "14.00", "15.00" (jam pulang +8 jam).
    - JANGAN pernah menulis kode mentah seperti "m96" atau "m12" di field "startTime". Field "startTime" HARUS selalu jam masuk angka (contoh "9.00", "12.00").
    - Gabungkan semua orang pada tanggal dan jam masuk yang sama ke dalam 1 gelombang shift yang sama.
-3. KODE OFF / LIBUR & SICK / SAKIT PER DIVISI PER TANGGAL:
+2. KODE OFF / LIBUR & SICK / SAKIT PER DIVISI PER TANGGAL:
    - Kode "0" (angka nol), "O", "OFF", "DO", "L", "LIBUR", "X", "CT", "CUTI", "AL" berarti LIBUR/OFF. JANGAN masukkan ke shift kerja; hitung jumlahnya per divisi ke field "off" dalam "divisionDeductions".
    - Kode "S", "SICK", "SAKIT", "SKT" berarti SAKIT. Hitung jumlahnya per divisi ke field "sick" dalam "divisionDeductions".
-4. NAMA STAFF TIDAK DIPERLUKAN:
+3. NAMA STAFF TIDAK DIPERLUKAN:
    - Hanya hitung JUMLAH MAN POWER (integer) untuk setiap divisi.
-5. KATEGORI DIVISI (HANYA 6 KATEGORI INI):
+4. KATEGORI DIVISI (HANYA 6 KATEGORI INI):
    - "Leader" (isCasual: false) -> Leader, Captain, Floor Leader, Shift Leader, SPV, MOD
    - "Greeter" (isCasual: false) -> Greeter, Host, Hostess, Receptionist
    - "Cashier" (isCasual: false) -> Cashier, Kasir
    - "Food Checker" (isCasual: false) -> Food Checker, Checker, FC, Expediter
    - "Waiter" (isCasual: false) -> Waiter, Waitress, Server, Service
    - "Casual" (isCasual: true) -> Casual, DW, Daily Worker, Part Time, Trainee Casual
-6. TANGGAL:
+5. TANGGAL:
    - Keluarkan "dateKey" dalam format ketat "YYYY-MM-DD" untuk setiap tanggal yang ditemukan.
-   - Jika foto/dokumen hanya menampilkan angka tanggal (misal 1, 2, 3... atau 9, 10, 11) tanpa bulan/tahun, gunakan bulan & tahun dari tanggal acuan pada prompt.`;
+   - Jika dokumen hanya menampilkan angka tanggal (misal 1, 2, 3... atau 9, 10, 11) tanpa bulan/tahun, gunakan bulan & tahun dari tanggal acuan pada prompt.`;
 
 function extractInteractionText(interaction: unknown): string {
   const obj = interaction as {
@@ -209,6 +253,108 @@ async function startServer() {
       return next(err);
     }
   );
+
+  // Dedicated AI Vision endpoint specifically for photo schedule uploads
+  app.post('/api/parse-schedule-photo', async (req, res) => {
+    try {
+      const apiKey = process.env.GEMINI_API_KEY;
+      if (!apiKey) {
+        return res.status(500).json({
+          error:
+            'GEMINI_API_KEY belum tersedia di server. Silakan periksa Settings > Secrets.',
+        });
+      }
+
+      const {
+        fileName,
+        fileBase64,
+        mimeType,
+        fallbackDateKey,
+        outletName,
+      } = req.body || {};
+
+      if (!fileBase64) {
+        return res.status(400).json({
+          error: 'Silakan unggah atau ambil foto schedule terlebih dahulu.',
+        });
+      }
+
+      const cleanBase64 = String(fileBase64).replace(/^data:[^;]+;base64,/, '');
+      const rawMime = String(mimeType || 'image/jpeg').toLowerCase();
+      const normalizedMime = rawMime === 'image/jpg' ? 'image/jpeg' : rawMime;
+
+      if (!normalizedMime.startsWith('image/')) {
+        return res.status(400).json({
+          error: 'Endpoint AI Foto hanya menerima format gambar/foto.',
+        });
+      }
+
+      const ai = new GoogleGenAI({
+        apiKey,
+        httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
+      });
+
+      const photoPrompt = [
+        `Outlet target: ${outletName || 'OUTLET'}`,
+        `Tanggal acuan (jika bulan/tahun tidak tertulis di foto): ${fallbackDateKey || '2027-01-09'}`,
+        fileName ? `Nama foto: ${fileName}` : '',
+        'Baca foto tabel jadwal kerja ini secara teliti baris demi baris dan kolom demi kolom.',
+        'Ekstrak seluruh tanggal beserta jumlah man power per jam masuk shift (abaikan kode unik seperti m96/m12, cukup ambil jam masuknya 9.00/12.00) dan hitung kode 0/O/OFF sebagai OFF per divisi (Leader, Greeter, Cashier, Food Checker, Waiter, Casual). Nama staff tidak perlu diambil.',
+      ]
+        .filter(Boolean)
+        .join('\n');
+
+      const interaction = await ai.interactions.create({
+        model: 'gemini-4-hydrogen',
+        input: [
+          {
+            type: 'image',
+            mime_type: normalizedMime,
+            data: cleanBase64,
+          },
+          {
+            type: 'text',
+            text: photoPrompt,
+          },
+        ],
+        system_instruction: PHOTO_VISION_SYSTEM_INSTRUCTION,
+        generation_config: { thinking_level: 'high' },
+        store: false,
+        response_format: {
+          type: 'text',
+          mime_type: 'application/json',
+          schema: PHOTO_RESPONSE_SCHEMA,
+        },
+      });
+
+      const rawOutput = extractInteractionText(interaction);
+      if (!rawOutput) {
+        return res.status(502).json({
+          error:
+            'AI Foto tidak berhasil membaca tabel jadwal. Coba gunakan fitur Crop Foto untuk memfokuskan area tabel jadwal.',
+        });
+      }
+
+      const parsed = parseJsonFromModelText(rawOutput) as {
+        detectedOutlet?: string;
+        photoQualityNote?: string;
+        schedules?: unknown[];
+      };
+
+      return res.json({
+        detectedOutlet: parsed?.detectedOutlet || '',
+        photoQualityNote: parsed?.photoQualityNote || '',
+        schedules: Array.isArray(parsed?.schedules) ? parsed.schedules : [],
+      });
+    } catch (err) {
+      console.error('Error parsing photo schedule:', err);
+      const message =
+        err instanceof Error
+          ? err.message
+          : 'Terjadi kesalahan saat membaca foto jadwal.';
+      return res.status(500).json({ error: message });
+    }
+  });
 
   app.post('/api/parse-schedule', async (req, res) => {
     try {

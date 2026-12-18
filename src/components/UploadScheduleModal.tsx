@@ -623,6 +623,9 @@ export function UploadScheduleModal({
 
   const [manualText, setManualText] = useState('');
   const [isParsing, setIsParsing] = useState(false);
+  const [parsingMode, setParsingMode] = useState<'photo' | 'document'>('document');
+  const [isDraggingOver, setIsDraggingOver] = useState(false);
+  const [photoAiNote, setPhotoAiNote] = useState('');
   const [errorMsg, setErrorMsg] = useState('');
   const [parsedSchedules, setParsedSchedules] = useState<ScheduleData[]>([]);
   const [excludedDates, setExcludedDates] = useState<Set<string>>(new Set());
@@ -639,6 +642,9 @@ export function UploadScheduleModal({
     setIsCropped(false);
     setCropRect({ x: 0.05, y: 0.05, width: 0.9, height: 0.9 });
     setManualText('');
+    setParsingMode('document');
+    setIsDraggingOver(false);
+    setPhotoAiNote('');
     setErrorMsg('');
     setParsedSchedules([]);
     setExcludedDates(new Set());
@@ -650,19 +656,27 @@ export function UploadScheduleModal({
     onClose();
   };
 
-  const runParseRequest = async (payload: {
-    textContent?: string;
-    fileName?: string;
-    fileBase64?: string;
-    mimeType?: string;
-  }) => {
+  const runParseRequest = async (
+    payload: {
+      textContent?: string;
+      fileName?: string;
+      fileBase64?: string;
+      mimeType?: string;
+    },
+    mode: 'photo' | 'document' = 'document'
+  ) => {
+    setParsingMode(mode);
     setIsParsing(true);
     setErrorMsg('');
+    setPhotoAiNote('');
     setParsedSchedules([]);
     setExcludedDates(new Set());
 
+    const endpoint =
+      mode === 'photo' ? '/api/parse-schedule-photo' : '/api/parse-schedule';
+
     try {
-      const response = await fetch('/api/parse-schedule', {
+      const response = await fetch(endpoint, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -675,6 +689,7 @@ export function UploadScheduleModal({
       const rawResp = await response.text();
       let data: {
         schedules?: ParsedApiSchedule[];
+        photoQualityNote?: string;
         error?: string;
       } = {};
 
@@ -682,19 +697,24 @@ export function UploadScheduleModal({
         try {
           data = JSON.parse(rawResp) as {
             schedules?: ParsedApiSchedule[];
+            photoQualityNote?: string;
             error?: string;
           };
         } catch {
           throw new Error(
             response.ok
               ? 'Respons server bukan format JSON yang valid.'
-              : `Server mengembalikan error (${response.status}). Silakan coba lagi atau perkecil ukuran foto.`
+              : `Server mengembalikan error (${response.status}). Silakan coba lagi atau crop area tabel foto.`
           );
         }
       }
 
       if (!response.ok) {
         throw new Error(data.error || 'Gagal membaca file/foto schedule.');
+      }
+
+      if (data.photoQualityNote) {
+        setPhotoAiNote(data.photoQualityNote);
       }
 
       const normalized = toScheduleDataList(
@@ -705,7 +725,9 @@ export function UploadScheduleModal({
 
       if (normalized.length === 0) {
         throw new Error(
-          'Tidak ditemukan data shift atau OFF pada file/foto yang diunggah. Pastikan foto/file schedule terbaca jelas.'
+          mode === 'photo'
+            ? 'AI Foto tidak menemukan data shift atau OFF pada gambar ini. Coba gunakan tombol Crop Foto untuk memfokuskan area tabel jadwal.'
+            : 'Tidak ditemukan data shift atau OFF pada file yang diunggah. Pastikan isi jadwal terbaca jelas.'
         );
       }
 
@@ -721,17 +743,14 @@ export function UploadScheduleModal({
     }
   };
 
-  const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    e.target.value = '';
-    if (!file) return;
-
+  const processSelectedFile = async (file: File) => {
     setSelectedFileName(file.name);
     setOriginalImageUrl('');
     setPreviewImageUrl('');
     setImageSizeInfo(null);
     setIsCropping(false);
     setIsCropped(false);
+    setPhotoAiNote('');
     setErrorMsg('');
     const lowerName = file.name.toLowerCase();
 
@@ -741,10 +760,13 @@ export function UploadScheduleModal({
         if (!textContent.trim()) {
           throw new Error('File Excel kosong atau tidak memiliki isi sel.');
         }
-        await runParseRequest({
-          textContent,
-          fileName: file.name,
-        });
+        await runParseRequest(
+          {
+            textContent,
+            fileName: file.name,
+          },
+          'document'
+        );
       } else if (
         lowerName.endsWith('.json') ||
         file.type === 'application/json'
@@ -762,10 +784,13 @@ export function UploadScheduleModal({
           setParsedSchedules(directParsed);
           return;
         }
-        await runParseRequest({
-          textContent,
-          fileName: file.name,
-        });
+        await runParseRequest(
+          {
+            textContent,
+            fileName: file.name,
+          },
+          'document'
+        );
       } else if (
         lowerName.endsWith('.csv') ||
         lowerName.endsWith('.tsv') ||
@@ -776,10 +801,13 @@ export function UploadScheduleModal({
         if (!textContent.trim()) {
           throw new Error('File teks/CSV kosong.');
         }
-        await runParseRequest({
-          textContent,
-          fileName: file.name,
-        });
+        await runParseRequest(
+          {
+            textContent,
+            fileName: file.name,
+          },
+          'document'
+        );
       } else if (
         file.type.startsWith('image/') ||
         /\.(png|jpe?g|webp|gif|bmp|heic|heif)$/i.test(lowerName)
@@ -793,21 +821,27 @@ export function UploadScheduleModal({
           compressedBytes: prepared.compressedBytes,
         });
         setCropRect({ x: 0.05, y: 0.05, width: 0.9, height: 0.9 });
-        await runParseRequest({
-          fileName: file.name,
-          fileBase64: prepared.dataUrl,
-          mimeType: prepared.mimeType,
-        });
+        await runParseRequest(
+          {
+            fileName: file.name,
+            fileBase64: prepared.dataUrl,
+            mimeType: prepared.mimeType,
+          },
+          'photo'
+        );
       } else if (
         file.type === 'application/pdf' ||
         lowerName.endsWith('.pdf')
       ) {
         const fileBase64 = await readFileAsBase64(file);
-        await runParseRequest({
-          fileName: file.name,
-          fileBase64,
-          mimeType: 'application/pdf',
-        });
+        await runParseRequest(
+          {
+            fileName: file.name,
+            fileBase64,
+            mimeType: 'application/pdf',
+          },
+          'document'
+        );
       } else {
         throw new Error(
           'Format file belum didukung. Gunakan Foto/Gambar (.jpg/.png), JSON (.json), Excel (.xlsx/.xls), CSV, atau PDF.'
@@ -818,6 +852,13 @@ export function UploadScheduleModal({
         err instanceof Error ? err.message : 'Gagal membaca file/foto yang dipilih.'
       );
     }
+  };
+
+  const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    await processSelectedFile(file);
   };
 
   const handleStartCrop = () => {
@@ -926,11 +967,14 @@ export function UploadScheduleModal({
       setIsCropped(true);
       setIsCropping(false);
 
-      await runParseRequest({
-        fileName: selectedFileName || 'cropped-schedule.jpg',
-        fileBase64: cropped.dataUrl,
-        mimeType: cropped.mimeType,
-      });
+      await runParseRequest(
+        {
+          fileName: selectedFileName || 'cropped-schedule.jpg',
+          fileBase64: cropped.dataUrl,
+          mimeType: cropped.mimeType,
+        },
+        'photo'
+      );
     } catch {
       setErrorMsg('Gagal memotong (crop) foto schedule.');
     }
@@ -949,11 +993,14 @@ export function UploadScheduleModal({
       setIsCropped(false);
       setIsCropping(false);
 
-      await runParseRequest({
-        fileName: selectedFileName || 'schedule.jpg',
-        fileBase64: restored.dataUrl,
-        mimeType: restored.mimeType,
-      });
+      await runParseRequest(
+        {
+          fileName: selectedFileName || 'schedule.jpg',
+          fileBase64: restored.dataUrl,
+          mimeType: restored.mimeType,
+        },
+        'photo'
+      );
     } catch {
       setErrorMsg('Gagal mereset crop foto.');
     }
@@ -961,11 +1008,14 @@ export function UploadScheduleModal({
 
   const handleReparsePhoto = async () => {
     if (!previewImageUrl || isParsing) return;
-    await runParseRequest({
-      fileName: selectedFileName || 'schedule.jpg',
-      fileBase64: previewImageUrl,
-      mimeType: previewMimeType,
-    });
+    await runParseRequest(
+      {
+        fileName: selectedFileName || 'schedule.jpg',
+        fileBase64: previewImageUrl,
+        mimeType: previewMimeType,
+      },
+      'photo'
+    );
   };
 
   const handleParseManualText = async () => {
@@ -978,6 +1028,7 @@ export function UploadScheduleModal({
     setImageSizeInfo(null);
     setIsCropping(false);
     setIsCropped(false);
+    setPhotoAiNote('');
     setSelectedFileName('Teks / JSON Schedule Tempel');
 
     const directParsed = tryParseDirectJsonSchedule(
@@ -991,10 +1042,13 @@ export function UploadScheduleModal({
       return;
     }
 
-    await runParseRequest({
-      textContent: manualText,
-      fileName: 'pasted-schedule.txt',
-    });
+    await runParseRequest(
+      {
+        textContent: manualText,
+        fileName: 'pasted-schedule.txt',
+      },
+      'document'
+    );
   };
 
   const toggleDateSelection = (dateKey: string) => {
@@ -1079,7 +1133,27 @@ export function UploadScheduleModal({
           </div>
 
           {/* File & Photo Upload Dropzone */}
-          <div className="rounded-lg border-2 border-dashed border-slate-300 bg-slate-50/70 p-6 text-center space-y-3">
+          <div
+            onDragOver={(e) => {
+              e.preventDefault();
+              if (!isParsing) setIsDraggingOver(true);
+            }}
+            onDragLeave={() => setIsDraggingOver(false)}
+            onDrop={(e) => {
+              e.preventDefault();
+              setIsDraggingOver(false);
+              if (isParsing) return;
+              const droppedFile = e.dataTransfer.files?.[0];
+              if (droppedFile) {
+                void processSelectedFile(droppedFile);
+              }
+            }}
+            className={`rounded-lg border-2 border-dashed p-6 text-center space-y-3 transition-colors ${
+              isDraggingOver
+                ? 'border-teal-600 bg-teal-50/60'
+                : 'border-slate-300 bg-slate-50/70'
+            }`}
+          >
             <input
               ref={fileInputRef}
               type="file"
@@ -1102,11 +1176,15 @@ export function UploadScheduleModal({
               <FileText className="h-6 w-6 text-rose-700" aria-hidden="true" />
             </div>
             <div>
+              <div className="inline-flex items-center gap-1.5 rounded bg-indigo-100/80 px-2 py-0.5 text-[11px] font-semibold text-indigo-900 mb-1.5">
+                <Sparkles className="h-3 w-3 text-indigo-700" aria-hidden="true" />
+                <span>AI Vision Khusus Pembaca Foto Schedule Aktif</span>
+              </div>
               <p className="text-sm font-semibold text-slate-900">
                 Upload Foto Schedule, JSON, Excel, CSV, atau PDF
               </p>
               <p className="mt-0.5 text-xs text-slate-500">
-                Mendukung foto kertas roster / screenshot jadwal (pembacaan JSON otomatis), file .json, Excel (.xlsx/.xls), CSV, dan PDF.
+                Tarik &amp; lepas file/foto ke sini atau klik tombol di bawah. Foto otomatis diperkecil dan diproses oleh AI khusus foto tabel jadwal.
               </p>
             </div>
             <div className="flex flex-wrap items-center justify-center gap-2.5">
@@ -1119,7 +1197,11 @@ export function UploadScheduleModal({
                 {isParsing ? (
                   <>
                     <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
-                    <span>Sedang Membaca Schedule...</span>
+                    <span>
+                      {parsingMode === 'photo'
+                        ? 'AI Khusus Foto Membaca Tabel...'
+                        : 'Sedang Membaca Schedule...'}
+                    </span>
                   </>
                 ) : (
                   <>
@@ -1376,6 +1458,16 @@ export function UploadScheduleModal({
                 placeholder="Tempel JSON schedule atau salinan tabel dari Excel / Google Sheets / catatan jadwal..."
                 className="w-full rounded-md border border-slate-200 bg-slate-50 p-3 font-mono text-xs text-slate-800 placeholder:text-slate-400 focus:border-teal-700 focus:bg-white focus:outline-none"
               />
+            </div>
+          )}
+
+          {/* Photo AI Quality Note */}
+          {photoAiNote && (
+            <div className="flex items-start gap-2 rounded-md border border-indigo-200 bg-indigo-50/70 px-3.5 py-2.5 text-xs text-indigo-950">
+              <Sparkles className="h-3.5 w-3.5 text-indigo-700 shrink-0 mt-0.5" aria-hidden="true" />
+              <span>
+                <span className="font-semibold">AI Foto:</span> {photoAiNote}
+              </span>
             </div>
           )}
 
