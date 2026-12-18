@@ -98,11 +98,12 @@ const SCHEDULE_RESPONSE_SCHEMA = {
 };
 
 const SYSTEM_INSTRUCTION = `Anda adalah parser jadwal kerja (Working Schedule / Roster) restoran/outlet F&B.
-Tugas Anda adalah membaca data jadwal dari file spreadsheet, PDF, gambar, atau teks dan mengonversinya menjadi daftar jadwal harian terstruktur.
+Tugas Anda adalah membaca data jadwal dari file spreadsheet, PDF, FOTO jadwal (foto kertas roster, foto layar, screenshot Excel/WA), atau teks dan mengonversinya menjadi daftar jadwal harian terstruktur.
 
 ATURAN WAJIB:
-1. NAMA STAFF TIDAK DIPERLUKAN. Hanya hitung JUMLAH MAN POWER (integer) untuk setiap posisi/divisi.
-2. Kelompokkan seluruh posisi/divisi HANYA ke dalam 6 kategori berikut:
+1. Jika input berupa FOTO/GAMBAR atau PDF jadwal: baca teliti setiap baris divisi/karyawan, kolom tanggal, jam shift, dan tanda OFF/Libur meski foto agak miring atau pencahayaan kurang merata.
+2. NAMA STAFF TIDAK DIPERLUKAN. Hanya hitung JUMLAH MAN POWER (integer) untuk setiap posisi/divisi.
+3. Kelompokkan seluruh posisi/divisi HANYA ke dalam 6 kategori berikut:
    - "Leader" (isCasual: false) -> mencakup Leader, Captain, Floor Leader, Shift Leader, SPV, MOD
    - "Greeter" (isCasual: false) -> mencakup Greeter, Host, Hostess, Receptionist
    - "Cashier" (isCasual: false) -> mencakup Cashier, Kasir
@@ -110,15 +111,15 @@ ATURAN WAJIB:
    - "Waiter" (isCasual: false) -> mencakup Waiter, Waitress, Server, Service
    - "Casual" (isCasual: true) -> mencakup Casual, DW, Daily Worker, Part Time, Trainee Casual
    (Jika ada posisi non-casual lain yang sangat mirip dengan salah satu di atas, petakan ke divisi yang paling sesuai dari 5 divisi tetap di atas.)
-3. DATA OFF & SICK PER DIVISI PER TANGGAL:
+4. DATA OFF & SICK PER DIVISI PER TANGGAL:
    - Jika pada tanggal tertentu ada karyawan yang bertanda OFF / O / DO / Day Off / Libur / L / Cuti / AL, JANGAN masukkan ke dalam shift kerja; hitung jumlahnya per divisi ke dalam array "divisionDeductions" pada field "off".
    - Jika bertanda S / SICK / Sakit, hitung jumlahnya ke field "sick" per divisi.
    - Pastikan setiap divisi yang memiliki OFF atau SICK tercatat di "divisionDeductions" (boleh juga cantumkan divisi dengan off: 0, sick: 0 atau hanya yang > 0).
-4. SHIFT KERJA PER TANGGAL:
+5. SHIFT KERJA PER TANGGAL:
    - Kelompokkan berdasarkan jam masuk shift (format titik, misal "9.00", "10.00", "11.00", "12.00", "14.00").
    - Jika jadwal hanya memakai kode shift (misal P/Pagi/Opening -> "9.00"-"17.00", M/Mid -> "11.00"-"19.00", S/Siang/Closing -> "12.00"-"20.00" atau "14.00"-"22.00"), gunakan jam sesuai legenda pada dokumen atau standar tersebut.
    - Hitung jumlah orang per divisi di tiap gelombang shift. Jangan masukkan baris dengan count <= 0.
-5. TANGGAL:
+6. TANGGAL:
    - Keluarkan "dateKey" dalam format ketat "YYYY-MM-DD" untuk setiap tanggal yang ditemukan.
    - Jika dokumen hanya mencantumkan angka tanggal (misal 1, 2, 3...) tanpa bulan/tahun lengkap, gunakan bulan & tahun dari tanggal acuan yang diberikan pada prompt.`;
 

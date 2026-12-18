@@ -1,6 +1,7 @@
 import { useRef, useState } from 'react';
 import {
   AlertCircle,
+  Camera,
   Check,
   FileSpreadsheet,
   FileText,
@@ -111,6 +112,52 @@ function readFileAsBase64(file: File): Promise<string> {
     reader.onerror = () => reject(new Error('Gagal membaca file.'));
     reader.readAsDataURL(file);
   });
+}
+
+async function prepareImageForUpload(file: File): Promise<{
+  dataUrl: string;
+  mimeType: string;
+}> {
+  const fallbackMime = file.type || 'image/jpeg';
+  try {
+    const objectUrl = URL.createObjectURL(file);
+    try {
+      const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+        const el = new Image();
+        el.onload = () => resolve(el);
+        el.onerror = () => reject(new Error('Decode image failed'));
+        el.src = objectUrl;
+      });
+
+      const maxDim = 2200;
+      const scale = Math.min(
+        1,
+        maxDim / Math.max(img.naturalWidth || 1, img.naturalHeight || 1)
+      );
+      const width = Math.max(1, Math.round(img.naturalWidth * scale));
+      const height = Math.max(1, Math.round(img.naturalHeight * scale));
+
+      const canvas = document.createElement('canvas');
+      canvas.width = width;
+      canvas.height = height;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) {
+        const raw = await readFileAsBase64(file);
+        return { dataUrl: raw, mimeType: fallbackMime };
+      }
+
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(0, 0, width, height);
+      ctx.drawImage(img, 0, 0, width, height);
+      const compressed = canvas.toDataURL('image/jpeg', 0.9);
+      return { dataUrl: compressed, mimeType: 'image/jpeg' };
+    } finally {
+      URL.revokeObjectURL(objectUrl);
+    }
+  } catch {
+    const raw = await readFileAsBase64(file);
+    return { dataUrl: raw, mimeType: fallbackMime };
+  }
 }
 
 async function extractSpreadsheetText(file: File): Promise<string> {
@@ -247,7 +294,9 @@ export function UploadScheduleModal({
   onApplySchedules,
 }: UploadScheduleModalProps) {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const cameraInputRef = useRef<HTMLInputElement | null>(null);
   const [selectedFileName, setSelectedFileName] = useState('');
+  const [previewImageUrl, setPreviewImageUrl] = useState('');
   const [manualText, setManualText] = useState('');
   const [isParsing, setIsParsing] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
@@ -258,6 +307,7 @@ export function UploadScheduleModal({
 
   const resetModalState = () => {
     setSelectedFileName('');
+    setPreviewImageUrl('');
     setManualText('');
     setErrorMsg('');
     setParsedSchedules([]);
@@ -309,7 +359,7 @@ export function UploadScheduleModal({
 
       if (normalized.length === 0) {
         throw new Error(
-          'Tidak ditemukan data shift atau OFF pada file yang diunggah. Pastikan file berisi jadwal tanggal dan posisi divisi.'
+          'Tidak ditemukan data shift atau OFF pada file/foto yang diunggah. Pastikan foto/file schedule terbaca jelas.'
         );
       }
 
@@ -318,7 +368,7 @@ export function UploadScheduleModal({
       setErrorMsg(
         err instanceof Error
           ? err.message
-          : 'Terjadi kendala saat memproses file schedule.'
+          : 'Terjadi kendala saat memproses file/foto schedule.'
       );
     } finally {
       setIsParsing(false);
@@ -331,6 +381,7 @@ export function UploadScheduleModal({
     if (!file) return;
 
     setSelectedFileName(file.name);
+    setPreviewImageUrl('');
     const lowerName = file.name.toLowerCase();
 
     try {
@@ -359,42 +410,43 @@ export function UploadScheduleModal({
         });
       } else if (
         file.type.startsWith('image/') ||
-        file.type === 'application/pdf' ||
-        lowerName.endsWith('.pdf') ||
-        /\.(png|jpe?g|webp)$/i.test(lowerName)
+        /\.(png|jpe?g|webp|gif|bmp|heic|heif)$/i.test(lowerName)
       ) {
-        const mimeType =
-          file.type ||
-          (lowerName.endsWith('.pdf')
-            ? 'application/pdf'
-            : lowerName.endsWith('.png')
-              ? 'image/png'
-              : lowerName.endsWith('.webp')
-                ? 'image/webp'
-                : 'image/jpeg');
+        const prepared = await prepareImageForUpload(file);
+        setPreviewImageUrl(prepared.dataUrl);
+        await runParseRequest({
+          fileName: file.name,
+          fileBase64: prepared.dataUrl,
+          mimeType: prepared.mimeType,
+        });
+      } else if (
+        file.type === 'application/pdf' ||
+        lowerName.endsWith('.pdf')
+      ) {
         const fileBase64 = await readFileAsBase64(file);
         await runParseRequest({
           fileName: file.name,
           fileBase64,
-          mimeType,
+          mimeType: 'application/pdf',
         });
       } else {
         throw new Error(
-          'Format file belum didukung. Gunakan Excel (.xlsx/.xls), CSV, PDF, atau Foto/Gambar (.png/.jpg).'
+          'Format file belum didukung. Gunakan Foto/Gambar (.jpg/.png), Excel (.xlsx/.xls), CSV, atau PDF.'
         );
       }
     } catch (err) {
       setErrorMsg(
-        err instanceof Error ? err.message : 'Gagal membaca file yang dipilih.'
+        err instanceof Error ? err.message : 'Gagal membaca file/foto yang dipilih.'
       );
     }
   };
 
   const handleParseManualText = async () => {
     if (!manualText.trim()) {
-      setErrorMsg('Tempelkan data schedule terlebih dahulu atau pilih file.');
+      setErrorMsg('Tempelkan data schedule terlebih dahulu atau pilih file/foto.');
       return;
     }
+    setPreviewImageUrl('');
     setSelectedFileName('Teks Schedule Tempel');
     await runParseRequest({
       textContent: manualText,
@@ -440,10 +492,10 @@ export function UploadScheduleModal({
               id="upload-schedule-title"
               className="font-display text-base font-bold text-slate-900"
             >
-              Upload Schedule Otomatis — {activeOutletConfig.outletName}
+              Upload File / Foto Schedule — {activeOutletConfig.outletName}
             </h2>
             <p className="mt-0.5 text-xs text-slate-500">
-              Membaca otomatis setiap tanggal, shift, dan data OFF per divisi (hanya jumlah man power, tanpa nama staff).
+              Membaca otomatis setiap tanggal, shift, dan data OFF per divisi dari foto schedule, Excel, CSV, atau PDF (hanya jumlah man power, tanpa nama staff).
             </p>
           </div>
           <button
@@ -480,29 +532,37 @@ export function UploadScheduleModal({
             </div>
           </div>
 
-          {/* File Upload Dropzone */}
+          {/* File & Photo Upload Dropzone */}
           <div className="rounded-lg border-2 border-dashed border-slate-300 bg-slate-50/70 p-6 text-center space-y-3">
             <input
               ref={fileInputRef}
               type="file"
-              accept=".xlsx,.xls,.csv,.tsv,.txt,.pdf,.png,.jpg,.jpeg,.webp"
+              accept=".xlsx,.xls,.csv,.tsv,.txt,.pdf,image/*"
+              onChange={(e) => void handleFileChange(e)}
+              className="hidden"
+            />
+            <input
+              ref={cameraInputRef}
+              type="file"
+              accept="image/*"
+              capture="environment"
               onChange={(e) => void handleFileChange(e)}
               className="hidden"
             />
             <div className="flex items-center justify-center gap-3 text-slate-400">
+              <ImageIcon className="h-6 w-6 text-indigo-700" aria-hidden="true" />
               <FileSpreadsheet className="h-6 w-6 text-emerald-700" aria-hidden="true" />
               <FileText className="h-6 w-6 text-rose-700" aria-hidden="true" />
-              <ImageIcon className="h-6 w-6 text-indigo-700" aria-hidden="true" />
             </div>
             <div>
               <p className="text-sm font-semibold text-slate-900">
-                Pilih File Schedule (Excel, CSV, PDF, atau Foto/Screenshot)
+                Upload Foto Schedule, Excel, CSV, atau PDF
               </p>
               <p className="mt-0.5 text-xs text-slate-500">
-                Bisa berupa roster bulanan/mingguan berisi kolom tanggal, shift, dan keterangan OFF.
+                Mendukung foto kertas roster / screenshot jadwal, file Excel (.xlsx/.xls), CSV, dan PDF.
               </p>
             </div>
-            <div className="flex flex-wrap items-center justify-center gap-2">
+            <div className="flex flex-wrap items-center justify-center gap-2.5">
               <button
                 type="button"
                 disabled={isParsing}
@@ -517,17 +577,47 @@ export function UploadScheduleModal({
                 ) : (
                   <>
                     <Upload className="h-3.5 w-3.5" aria-hidden="true" />
-                    <span>Pilih File Schedule</span>
+                    <span>Pilih File / Foto Galeri</span>
                   </>
                 )}
               </button>
-              {selectedFileName && !isParsing && (
-                <span className="font-mono text-xs text-slate-600">
+
+              <button
+                type="button"
+                disabled={isParsing}
+                onClick={() => cameraInputRef.current?.click()}
+                className="inline-flex items-center gap-2 rounded-md border border-indigo-200 bg-indigo-50 px-4 py-2 text-xs font-semibold text-indigo-900 hover:bg-indigo-100 disabled:opacity-60 transition-colors cursor-pointer"
+              >
+                <Camera className="h-3.5 w-3.5 text-indigo-700" aria-hidden="true" />
+                <span>Ambil Foto Schedule</span>
+              </button>
+            </div>
+
+            {selectedFileName && !isParsing && (
+              <div className="pt-1 font-mono text-xs text-slate-600">
+                File aktif: {selectedFileName}
+              </div>
+            )}
+          </div>
+
+          {/* Photo Thumbnail Preview */}
+          {previewImageUrl && (
+            <div className="rounded-md border border-slate-200 bg-slate-50 p-3 space-y-2">
+              <div className="flex items-center justify-between text-xs">
+                <span className="font-semibold text-slate-700">
+                  Pratinjau Foto Schedule
+                </span>
+                <span className="font-mono text-[11px] text-slate-500">
                   {selectedFileName}
                 </span>
-              )}
+              </div>
+              <img
+                src={previewImageUrl}
+                alt="Pratinjau foto schedule yang diunggah"
+                className="max-h-56 w-auto mx-auto rounded border border-slate-200 object-contain bg-white"
+              />
             </div>
-          </div>
+          )}
 
           {/* Optional Paste Text Area */}
           {parsedSchedules.length === 0 && (
