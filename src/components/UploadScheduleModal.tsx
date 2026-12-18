@@ -3,6 +3,7 @@ import {
   AlertCircle,
   Camera,
   Check,
+  FileJson,
   FileSpreadsheet,
   FileText,
   Image as ImageIcon,
@@ -105,6 +106,105 @@ function normalizeDivisionName(raw: string, isCasualFlag: boolean): {
   return { role: 'Waiter', isCasual: false };
 }
 
+function normalizeClockInTime(rawTime: string): string | null {
+  const cleaned = String(rawTime || '')
+    .trim()
+    .replace(/\s+/g, '');
+  if (!cleaned) return null;
+
+  const lower = cleaned.toLowerCase();
+  if (
+    lower === '0' ||
+    lower === '00' ||
+    lower === 'o' ||
+    lower === 'off' ||
+    lower === 'do' ||
+    lower === 'l' ||
+    lower === 'libur' ||
+    lower === 'x' ||
+    lower === 'ct' ||
+    lower === 'cuti' ||
+    lower === 'al' ||
+    lower === '-'
+  ) {
+    return null;
+  }
+
+  // Standard HH.MM or HH:MM format (e.g., "09:00", "9.00", "12.30")
+  const explicitMatch = cleaned.match(/(\d{1,2})[:.](\d{2})/);
+  if (explicitMatch) {
+    const h = parseInt(explicitMatch[1], 10);
+    const m = parseInt(explicitMatch[2], 10);
+    if (!Number.isNaN(h) && h >= 1 && h <= 23 && !Number.isNaN(m) && m >= 0 && m <= 59) {
+      return `${h}.${String(m).padStart(2, '0')}`;
+    }
+  }
+
+  // Schedule codes like "m96", "M12", "P9", "S14", "0930" -> focus strictly on clock-in hour
+  const digits = cleaned.replace(/\D/g, '');
+  if (!digits) return null;
+  if (/^0+$/.test(digits)) return null;
+
+  if (digits.length === 4) {
+    const h = parseInt(digits.slice(0, 2), 10);
+    const mStr = digits.slice(2, 4);
+    if (h >= 5 && h <= 23 && ['00', '15', '30', '45'].includes(mStr)) {
+      return `${h}.${mStr}`;
+    }
+  }
+
+  if (digits.length === 3) {
+    const h1 = parseInt(digits.slice(0, 1), 10);
+    const mStr = digits.slice(1, 3);
+    if (h1 >= 5 && h1 <= 9 && ['00', '15', '30', '45'].includes(mStr)) {
+      return `${h1}.${mStr}`;
+    }
+  }
+
+  if (digits.length >= 2) {
+    const firstTwo = parseInt(digits.slice(0, 2), 10);
+    if (firstTwo >= 6 && firstTwo <= 23) {
+      return `${firstTwo}.00`;
+    }
+  }
+
+  const firstOne = parseInt(digits.slice(0, 1), 10);
+  if (firstOne >= 5 && firstOne <= 9) {
+    return `${firstOne}.00`;
+  }
+
+  return null;
+}
+
+function inferEndTimeFromStart(startTime: string): string {
+  const [hStr, mStr = '00'] = startTime.split('.');
+  const h = parseInt(hStr, 10);
+  if (Number.isNaN(h)) return '17.00';
+  const endHour = (h + 8) % 24;
+  return `${endHour}.${mStr.padStart(2, '0')}`;
+}
+
+function inferWaveLabel(startTime: string, fallbackIndex: number): string {
+  const hour = parseInt(startTime.split('.')[0], 10);
+  if (!Number.isNaN(hour)) {
+    if (hour <= 10) return 'Opening';
+    if (hour <= 11) return 'Mid Shift';
+    if (hour >= 12) return 'Peak & Closing';
+  }
+  return `Shift ${fallbackIndex + 1}`;
+}
+
+function inferImageMimeType(file: File): string {
+  const t = (file.type || '').toLowerCase();
+  if (t === 'image/jpg') return 'image/jpeg';
+  if (t.startsWith('image/')) return t;
+  const lower = file.name.toLowerCase();
+  if (lower.endsWith('.png')) return 'image/png';
+  if (lower.endsWith('.webp')) return 'image/webp';
+  if (lower.endsWith('.gif')) return 'image/gif';
+  return 'image/jpeg';
+}
+
 function readFileAsBase64(file: File): Promise<string> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
@@ -118,7 +218,7 @@ async function prepareImageForUpload(file: File): Promise<{
   dataUrl: string;
   mimeType: string;
 }> {
-  const fallbackMime = file.type || 'image/jpeg';
+  const fallbackMime = inferImageMimeType(file);
   try {
     const objectUrl = URL.createObjectURL(file);
     try {
@@ -129,7 +229,7 @@ async function prepareImageForUpload(file: File): Promise<{
         el.src = objectUrl;
       });
 
-      const maxDim = 2200;
+      const maxDim = 2000;
       const scale = Math.min(
         1,
         maxDim / Math.max(img.naturalWidth || 1, img.naturalHeight || 1)
@@ -149,7 +249,7 @@ async function prepareImageForUpload(file: File): Promise<{
       ctx.fillStyle = '#ffffff';
       ctx.fillRect(0, 0, width, height);
       ctx.drawImage(img, 0, 0, width, height);
-      const compressed = canvas.toDataURL('image/jpeg', 0.9);
+      const compressed = canvas.toDataURL('image/jpeg', 0.88);
       return { dataUrl: compressed, mimeType: 'image/jpeg' };
     } finally {
       URL.revokeObjectURL(objectUrl);
@@ -196,31 +296,65 @@ function toScheduleDataList(
         ? String(item.dateKey).trim()
         : fallbackDateKey;
 
-      const shifts: ShiftWave[] = (Array.isArray(item.shifts) ? item.shifts : [])
-        .map((s, sIdx) => {
-          const mergedRoles = new Map<
+      // Group & merge shifts by normalized clock-in startTime (ignores schedule code variants)
+      const shiftMap = new Map<
+        string,
+        {
+          startTime: string;
+          endTime: string;
+          label: string;
+          mergedRoles: Map<
             string,
             { role: string; count: number; isCasual: boolean }
-          >();
+          >;
+        }
+      >();
 
-          for (const r of Array.isArray(s.roles) ? s.roles : []) {
-            const count = Math.max(0, Math.round(Number(r.count) || 0));
-            if (count <= 0) continue;
-            const norm = normalizeDivisionName(r.role, Boolean(r.isCasual));
-            const key = `${norm.role}__${norm.isCasual ? 'c' : 's'}`;
-            const prev = mergedRoles.get(key);
-            if (prev) {
-              prev.count += count;
-            } else {
-              mergedRoles.set(key, {
-                role: norm.role,
-                count,
-                isCasual: norm.isCasual,
-              });
-            }
+      (Array.isArray(item.shifts) ? item.shifts : []).forEach((s, sIdx) => {
+        const normalizedStart = normalizeClockInTime(String(s?.startTime || ''));
+        if (!normalizedStart) return;
+
+        const explicitEndMatch = String(s?.endTime || '')
+          .trim()
+          .match(/(\d{1,2})[:.](\d{2})/);
+        const normalizedEnd = explicitEndMatch
+          ? `${parseInt(explicitEndMatch[1], 10)}.${explicitEndMatch[2]}`
+          : inferEndTimeFromStart(normalizedStart);
+
+        let wave = shiftMap.get(normalizedStart);
+        if (!wave) {
+          wave = {
+            startTime: normalizedStart,
+            endTime: normalizedEnd,
+            label:
+              String(s?.label || '').trim() ||
+              inferWaveLabel(normalizedStart, sIdx),
+            mergedRoles: new Map(),
+          };
+          shiftMap.set(normalizedStart, wave);
+        }
+
+        for (const r of Array.isArray(s?.roles) ? s.roles : []) {
+          const count = Math.max(0, Math.round(Number(r?.count) || 0));
+          if (count <= 0) continue;
+          const norm = normalizeDivisionName(String(r?.role || ''), Boolean(r?.isCasual));
+          const key = `${norm.role}__${norm.isCasual ? 'c' : 's'}`;
+          const prev = wave.mergedRoles.get(key);
+          if (prev) {
+            prev.count += count;
+          } else {
+            wave.mergedRoles.set(key, {
+              role: norm.role,
+              count,
+              isCasual: norm.isCasual,
+            });
           }
+        }
+      });
 
-          const roles = Array.from(mergedRoles.values()).map((r, rIdx) => ({
+      const shifts: ShiftWave[] = Array.from(shiftMap.values())
+        .map((wave, sIdx) => {
+          const roles = Array.from(wave.mergedRoles.values()).map((r, rIdx) => ({
             id: `role-up-${now}-${dateIdx}-${sIdx}-${rIdx}`,
             role: r.role,
             count: r.count,
@@ -231,9 +365,9 @@ function toScheduleDataList(
 
           return {
             id: `shift-up-${now}-${dateIdx}-${sIdx}`,
-            startTime: String(s.startTime || '9.00').replace(':', '.').trim(),
-            endTime: String(s.endTime || '17.00').replace(':', '.').trim(),
-            label: String(s.label || `Shift ${sIdx + 1}`).trim(),
+            startTime: wave.startTime,
+            endTime: wave.endTime,
+            label: wave.label,
             roles,
           };
         })
@@ -284,6 +418,48 @@ function toScheduleDataList(
       (s) => s.shifts.length > 0 || s.offCount > 0 || s.sickCount > 0
     )
     .sort((a, b) => a.dateKey.localeCompare(b.dateKey));
+}
+
+function tryParseDirectJsonSchedule(
+  rawText: string,
+  outletConfig: OutletConfig,
+  fallbackDateKey: string
+): ScheduleData[] | null {
+  try {
+    const parsed = JSON.parse(rawText.trim()) as unknown;
+    let rawArray: ParsedApiSchedule[] | null = null;
+
+    if (
+      parsed &&
+      typeof parsed === 'object' &&
+      !Array.isArray(parsed) &&
+      Array.isArray((parsed as { schedules?: unknown[] }).schedules)
+    ) {
+      rawArray = (parsed as { schedules: ParsedApiSchedule[] }).schedules;
+    } else if (Array.isArray(parsed)) {
+      const hasShiftItems = parsed.some(
+        (item) =>
+          item &&
+          typeof item === 'object' &&
+          ('shifts' in item || 'divisionDeductions' in item)
+      );
+      if (hasShiftItems) {
+        rawArray = parsed as ParsedApiSchedule[];
+      }
+    } else if (
+      parsed &&
+      typeof parsed === 'object' &&
+      ('shifts' in parsed || 'divisionDeductions' in parsed)
+    ) {
+      rawArray = [parsed as ParsedApiSchedule];
+    }
+
+    if (!rawArray) return null;
+    const normalized = toScheduleDataList(rawArray, outletConfig, fallbackDateKey);
+    return normalized.length > 0 ? normalized : null;
+  } catch {
+    return null;
+  }
 }
 
 export function UploadScheduleModal({
@@ -342,13 +518,29 @@ export function UploadScheduleModal({
         }),
       });
 
-      const data = (await response.json()) as {
+      const rawResp = await response.text();
+      let data: {
         schedules?: ParsedApiSchedule[];
         error?: string;
-      };
+      } = {};
+
+      if (rawResp.trim()) {
+        try {
+          data = JSON.parse(rawResp) as {
+            schedules?: ParsedApiSchedule[];
+            error?: string;
+          };
+        } catch {
+          throw new Error(
+            response.ok
+              ? 'Respons server bukan format JSON yang valid.'
+              : `Server mengembalikan error (${response.status}). Silakan coba lagi atau perkecil ukuran foto.`
+          );
+        }
+      }
 
       if (!response.ok) {
-        throw new Error(data.error || 'Gagal membaca file schedule.');
+        throw new Error(data.error || 'Gagal membaca file/foto schedule.');
       }
 
       const normalized = toScheduleDataList(
@@ -382,6 +574,7 @@ export function UploadScheduleModal({
 
     setSelectedFileName(file.name);
     setPreviewImageUrl('');
+    setErrorMsg('');
     const lowerName = file.name.toLowerCase();
 
     try {
@@ -389,6 +582,27 @@ export function UploadScheduleModal({
         const textContent = await extractSpreadsheetText(file);
         if (!textContent.trim()) {
           throw new Error('File Excel kosong atau tidak memiliki isi sel.');
+        }
+        await runParseRequest({
+          textContent,
+          fileName: file.name,
+        });
+      } else if (
+        lowerName.endsWith('.json') ||
+        file.type === 'application/json'
+      ) {
+        const textContent = await file.text();
+        if (!textContent.trim()) {
+          throw new Error('File JSON kosong.');
+        }
+        const directParsed = tryParseDirectJsonSchedule(
+          textContent,
+          activeOutletConfig,
+          selectedDateKey
+        );
+        if (directParsed) {
+          setParsedSchedules(directParsed);
+          return;
         }
         await runParseRequest({
           textContent,
@@ -431,7 +645,7 @@ export function UploadScheduleModal({
         });
       } else {
         throw new Error(
-          'Format file belum didukung. Gunakan Foto/Gambar (.jpg/.png), Excel (.xlsx/.xls), CSV, atau PDF.'
+          'Format file belum didukung. Gunakan Foto/Gambar (.jpg/.png), JSON (.json), Excel (.xlsx/.xls), CSV, atau PDF.'
         );
       }
     } catch (err) {
@@ -443,11 +657,23 @@ export function UploadScheduleModal({
 
   const handleParseManualText = async () => {
     if (!manualText.trim()) {
-      setErrorMsg('Tempelkan data schedule terlebih dahulu atau pilih file/foto.');
+      setErrorMsg('Tempelkan data schedule atau JSON terlebih dahulu atau pilih file/foto.');
       return;
     }
     setPreviewImageUrl('');
-    setSelectedFileName('Teks Schedule Tempel');
+    setSelectedFileName('Teks / JSON Schedule Tempel');
+
+    const directParsed = tryParseDirectJsonSchedule(
+      manualText,
+      activeOutletConfig,
+      selectedDateKey
+    );
+    if (directParsed) {
+      setErrorMsg('');
+      setParsedSchedules(directParsed);
+      return;
+    }
+
     await runParseRequest({
       textContent: manualText,
       fileName: 'pasted-schedule.txt',
@@ -495,7 +721,7 @@ export function UploadScheduleModal({
               Upload File / Foto Schedule — {activeOutletConfig.outletName}
             </h2>
             <p className="mt-0.5 text-xs text-slate-500">
-              Membaca otomatis setiap tanggal, shift, dan data OFF per divisi dari foto schedule, Excel, CSV, atau PDF (hanya jumlah man power, tanpa nama staff).
+              Membaca otomatis setiap tanggal, jam masuk shift (mengabaikan kode seperti m96/m12, kode 0 = OFF), dan data OFF per divisi dari foto, JSON, Excel, CSV, atau PDF.
             </p>
           </div>
           <button
@@ -511,8 +737,8 @@ export function UploadScheduleModal({
 
         {/* Body */}
         <div className="flex-1 overflow-y-auto p-5 space-y-5">
-          {/* Supported Divisions Info */}
-          <div className="rounded-md border border-indigo-200 bg-indigo-50/70 px-4 py-3 text-xs text-indigo-950 space-y-1">
+          {/* Supported Divisions & Code Rule Info */}
+          <div className="rounded-md border border-indigo-200 bg-indigo-50/70 px-4 py-3 text-xs text-indigo-950 space-y-1.5">
             <div className="font-semibold">
               Divisi Man Power yang Dibaca Otomatis (Tanpa Nama Staff):
             </div>
@@ -530,6 +756,9 @@ export function UploadScheduleModal({
                 </span>
               ))}
             </div>
+            <p className="text-[11px] text-indigo-900/90">
+              Kode jadwal seperti <span className="font-mono font-semibold">m96</span> → jam masuk <span className="font-mono font-semibold">9.00</span>, <span className="font-mono font-semibold">m12</span> → <span className="font-mono font-semibold">12.00</span>, dan <span className="font-mono font-semibold">0 / O / OFF</span> otomatis dihitung sebagai <span className="font-semibold">OFF</span>.
+            </p>
           </div>
 
           {/* File & Photo Upload Dropzone */}
@@ -537,7 +766,7 @@ export function UploadScheduleModal({
             <input
               ref={fileInputRef}
               type="file"
-              accept=".xlsx,.xls,.csv,.tsv,.txt,.pdf,image/*"
+              accept=".xlsx,.xls,.csv,.tsv,.txt,.json,.pdf,image/*,application/json"
               onChange={(e) => void handleFileChange(e)}
               className="hidden"
             />
@@ -551,15 +780,16 @@ export function UploadScheduleModal({
             />
             <div className="flex items-center justify-center gap-3 text-slate-400">
               <ImageIcon className="h-6 w-6 text-indigo-700" aria-hidden="true" />
+              <FileJson className="h-6 w-6 text-sky-700" aria-hidden="true" />
               <FileSpreadsheet className="h-6 w-6 text-emerald-700" aria-hidden="true" />
               <FileText className="h-6 w-6 text-rose-700" aria-hidden="true" />
             </div>
             <div>
               <p className="text-sm font-semibold text-slate-900">
-                Upload Foto Schedule, Excel, CSV, atau PDF
+                Upload Foto Schedule, JSON, Excel, CSV, atau PDF
               </p>
               <p className="mt-0.5 text-xs text-slate-500">
-                Mendukung foto kertas roster / screenshot jadwal, file Excel (.xlsx/.xls), CSV, dan PDF.
+                Mendukung foto kertas roster / screenshot jadwal (pembacaan JSON otomatis), file .json, Excel (.xlsx/.xls), CSV, dan PDF.
               </p>
             </div>
             <div className="flex flex-wrap items-center justify-center gap-2.5">
@@ -619,7 +849,7 @@ export function UploadScheduleModal({
             </div>
           )}
 
-          {/* Optional Paste Text Area */}
+          {/* Optional Paste Text / JSON Area */}
           {parsedSchedules.length === 0 && (
             <div className="space-y-2">
               <div className="flex items-center justify-between">
@@ -627,7 +857,7 @@ export function UploadScheduleModal({
                   htmlFor="upload-paste-text"
                   className="text-xs font-semibold text-slate-700"
                 >
-                  Atau Tempel Data Tabel / Teks Schedule Langsung:
+                  Atau Tempel Data JSON / Tabel / Teks Schedule Langsung:
                 </label>
                 <button
                   type="button"
@@ -636,7 +866,7 @@ export function UploadScheduleModal({
                   className="inline-flex items-center gap-1.5 rounded-md border border-slate-200 bg-white px-3 py-1 text-xs font-semibold text-teal-800 hover:bg-teal-50 disabled:opacity-50 cursor-pointer"
                 >
                   <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
-                  <span>Baca Teks Schedule</span>
+                  <span>Baca Data / JSON</span>
                 </button>
               </div>
               <textarea
@@ -644,7 +874,7 @@ export function UploadScheduleModal({
                 rows={4}
                 value={manualText}
                 onChange={(e) => setManualText(e.target.value)}
-                placeholder="Tempel salinan tabel dari Excel / Google Sheets / catatan jadwal..."
+                placeholder="Tempel JSON schedule atau salinan tabel dari Excel / Google Sheets / catatan jadwal..."
                 className="w-full rounded-md border border-slate-200 bg-slate-50 p-3 font-mono text-xs text-slate-800 placeholder:text-slate-400 focus:border-teal-700 focus:bg-white focus:outline-none"
               />
             </div>
