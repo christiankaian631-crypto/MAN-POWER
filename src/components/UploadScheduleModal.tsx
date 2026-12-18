@@ -3,12 +3,15 @@ import {
   AlertCircle,
   Camera,
   Check,
+  Crop,
   FileJson,
   FileSpreadsheet,
   FileText,
   Image as ImageIcon,
   Loader2,
+  RotateCw,
   Sparkles,
+  Undo2,
   Upload,
   X,
 } from 'lucide-react';
@@ -205,6 +208,125 @@ function inferImageMimeType(file: File): string {
   return 'image/jpeg';
 }
 
+const MAX_UPLOAD_IMAGE_DIM = 1280;
+const WORKING_SOURCE_MAX_DIM = 1600;
+const TARGET_MAX_IMAGE_BYTES = 350 * 1024;
+const MIN_CROP_SIZE = 0.08;
+
+interface CropRect {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+type CropDragHandle = 'move' | 'nw' | 'ne' | 'sw' | 'se' | 'n' | 's' | 'w' | 'e';
+
+function formatFileSize(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return '0 KB';
+  if (bytes >= 1024 * 1024) {
+    return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+  }
+  return `${Math.max(1, Math.round(bytes / 1024))} KB`;
+}
+
+function estimateDataUrlBytes(dataUrl: string): number {
+  const commaIdx = dataUrl.indexOf(',');
+  const base64 = commaIdx >= 0 ? dataUrl.slice(commaIdx + 1) : dataUrl;
+  return Math.floor((base64.length * 3) / 4);
+}
+
+function drawRegionToCanvas(
+  img: HTMLImageElement,
+  sx: number,
+  sy: number,
+  sw: number,
+  sh: number,
+  maxDim: number
+): HTMLCanvasElement {
+  const scale = Math.min(1, maxDim / Math.max(sw, sh, 1));
+  const width = Math.max(1, Math.round(sw * scale));
+  const height = Math.max(1, Math.round(sh * scale));
+
+  const canvas = document.createElement('canvas');
+  canvas.width = width;
+  canvas.height = height;
+  const ctx = canvas.getContext('2d');
+  if (ctx) {
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(0, 0, width, height);
+    ctx.drawImage(img, sx, sy, sw, sh, 0, 0, width, height);
+  }
+  return canvas;
+}
+
+function compressImageToSmallJpeg(
+  img: HTMLImageElement,
+  crop?: CropRect
+): { dataUrl: string; mimeType: string; byteSize: number } {
+  const natW = img.naturalWidth || img.width || 1;
+  const natH = img.naturalHeight || img.height || 1;
+  const sx = crop ? Math.round(crop.x * natW) : 0;
+  const sy = crop ? Math.round(crop.y * natH) : 0;
+  const sw = crop ? Math.max(1, Math.round(crop.width * natW)) : natW;
+  const sh = crop ? Math.max(1, Math.round(crop.height * natH)) : natH;
+
+  const dimSteps = [MAX_UPLOAD_IMAGE_DIM, 1024, 840];
+  const qualitySteps = [0.78, 0.66, 0.54, 0.44];
+
+  let bestUrl = '';
+  let bestBytes = Infinity;
+
+  for (const dim of dimSteps) {
+    const canvas = drawRegionToCanvas(img, sx, sy, sw, sh, dim);
+    for (const q of qualitySteps) {
+      const candidate = canvas.toDataURL('image/jpeg', q);
+      const bytes = estimateDataUrlBytes(candidate);
+      bestUrl = candidate;
+      bestBytes = bytes;
+      if (bytes <= TARGET_MAX_IMAGE_BYTES) {
+        return { dataUrl: candidate, mimeType: 'image/jpeg', byteSize: bytes };
+      }
+    }
+  }
+
+  return { dataUrl: bestUrl, mimeType: 'image/jpeg', byteSize: bestBytes };
+}
+
+function loadHtmlImage(src: string): Promise<HTMLImageElement> {
+  return new Promise((resolve, reject) => {
+    const el = new Image();
+    el.onload = () => resolve(el);
+    el.onerror = () => reject(new Error('Decode image failed'));
+    el.src = src;
+  });
+}
+
+async function rotateImageDataUrl90(sourceUrl: string): Promise<string> {
+  const img = await loadHtmlImage(sourceUrl);
+  const natW = img.naturalWidth || img.width || 1;
+  const natH = img.naturalHeight || img.height || 1;
+  const canvas = document.createElement('canvas');
+  canvas.width = natH;
+  canvas.height = natW;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return sourceUrl;
+  ctx.fillStyle = '#ffffff';
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+  ctx.translate(canvas.width / 2, canvas.height / 2);
+  ctx.rotate(Math.PI / 2);
+  ctx.drawImage(img, -natW / 2, -natH / 2);
+  return canvas.toDataURL('image/jpeg', 0.88);
+}
+
+async function cropAndCompressImage(
+  sourceUrl: string,
+  crop?: CropRect
+): Promise<{ dataUrl: string; mimeType: string; byteSize: number }> {
+  const img = await loadHtmlImage(sourceUrl);
+  return compressImageToSmallJpeg(img, crop);
+}
+
 function readFileAsBase64(file: File): Promise<string> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
@@ -216,47 +338,50 @@ function readFileAsBase64(file: File): Promise<string> {
 
 async function prepareImageForUpload(file: File): Promise<{
   dataUrl: string;
+  workingSourceUrl: string;
   mimeType: string;
+  originalBytes: number;
+  compressedBytes: number;
 }> {
   const fallbackMime = inferImageMimeType(file);
   try {
     const objectUrl = URL.createObjectURL(file);
     try {
-      const img = await new Promise<HTMLImageElement>((resolve, reject) => {
-        const el = new Image();
-        el.onload = () => resolve(el);
-        el.onerror = () => reject(new Error('Decode image failed'));
-        el.src = objectUrl;
-      });
+      const img = await loadHtmlImage(objectUrl);
+      const natW = img.naturalWidth || 1;
+      const natH = img.naturalHeight || 1;
 
-      const maxDim = 2000;
-      const scale = Math.min(
-        1,
-        maxDim / Math.max(img.naturalWidth || 1, img.naturalHeight || 1)
+      const workingCanvas = drawRegionToCanvas(
+        img,
+        0,
+        0,
+        natW,
+        natH,
+        WORKING_SOURCE_MAX_DIM
       );
-      const width = Math.max(1, Math.round(img.naturalWidth * scale));
-      const height = Math.max(1, Math.round(img.naturalHeight * scale));
+      const workingSourceUrl = workingCanvas.toDataURL('image/jpeg', 0.86);
+      const small = compressImageToSmallJpeg(img);
 
-      const canvas = document.createElement('canvas');
-      canvas.width = width;
-      canvas.height = height;
-      const ctx = canvas.getContext('2d');
-      if (!ctx) {
-        const raw = await readFileAsBase64(file);
-        return { dataUrl: raw, mimeType: fallbackMime };
-      }
-
-      ctx.fillStyle = '#ffffff';
-      ctx.fillRect(0, 0, width, height);
-      ctx.drawImage(img, 0, 0, width, height);
-      const compressed = canvas.toDataURL('image/jpeg', 0.88);
-      return { dataUrl: compressed, mimeType: 'image/jpeg' };
+      return {
+        dataUrl: small.dataUrl,
+        workingSourceUrl,
+        mimeType: 'image/jpeg',
+        originalBytes: file.size,
+        compressedBytes: small.byteSize,
+      };
     } finally {
       URL.revokeObjectURL(objectUrl);
     }
   } catch {
     const raw = await readFileAsBase64(file);
-    return { dataUrl: raw, mimeType: fallbackMime };
+    const bytes = estimateDataUrlBytes(raw) || file.size;
+    return {
+      dataUrl: raw,
+      workingSourceUrl: raw,
+      mimeType: fallbackMime,
+      originalBytes: file.size,
+      compressedBytes: bytes,
+    };
   }
 }
 
@@ -471,8 +596,31 @@ export function UploadScheduleModal({
 }: UploadScheduleModalProps) {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const cameraInputRef = useRef<HTMLInputElement | null>(null);
+  const cropContainerRef = useRef<HTMLDivElement | null>(null);
+  const dragStateRef = useRef<{
+    handle: CropDragHandle;
+    startX: number;
+    startY: number;
+    initialRect: CropRect;
+  } | null>(null);
+
   const [selectedFileName, setSelectedFileName] = useState('');
+  const [originalImageUrl, setOriginalImageUrl] = useState('');
   const [previewImageUrl, setPreviewImageUrl] = useState('');
+  const [previewMimeType, setPreviewMimeType] = useState('image/jpeg');
+  const [imageSizeInfo, setImageSizeInfo] = useState<{
+    originalBytes: number;
+    compressedBytes: number;
+  } | null>(null);
+  const [isCropping, setIsCropping] = useState(false);
+  const [isCropped, setIsCropped] = useState(false);
+  const [cropRect, setCropRect] = useState<CropRect>({
+    x: 0.05,
+    y: 0.05,
+    width: 0.9,
+    height: 0.9,
+  });
+
   const [manualText, setManualText] = useState('');
   const [isParsing, setIsParsing] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
@@ -483,7 +631,13 @@ export function UploadScheduleModal({
 
   const resetModalState = () => {
     setSelectedFileName('');
+    setOriginalImageUrl('');
     setPreviewImageUrl('');
+    setPreviewMimeType('image/jpeg');
+    setImageSizeInfo(null);
+    setIsCropping(false);
+    setIsCropped(false);
+    setCropRect({ x: 0.05, y: 0.05, width: 0.9, height: 0.9 });
     setManualText('');
     setErrorMsg('');
     setParsedSchedules([]);
@@ -573,7 +727,11 @@ export function UploadScheduleModal({
     if (!file) return;
 
     setSelectedFileName(file.name);
+    setOriginalImageUrl('');
     setPreviewImageUrl('');
+    setImageSizeInfo(null);
+    setIsCropping(false);
+    setIsCropped(false);
     setErrorMsg('');
     const lowerName = file.name.toLowerCase();
 
@@ -627,7 +785,14 @@ export function UploadScheduleModal({
         /\.(png|jpe?g|webp|gif|bmp|heic|heif)$/i.test(lowerName)
       ) {
         const prepared = await prepareImageForUpload(file);
+        setOriginalImageUrl(prepared.workingSourceUrl);
         setPreviewImageUrl(prepared.dataUrl);
+        setPreviewMimeType(prepared.mimeType);
+        setImageSizeInfo({
+          originalBytes: prepared.originalBytes,
+          compressedBytes: prepared.compressedBytes,
+        });
+        setCropRect({ x: 0.05, y: 0.05, width: 0.9, height: 0.9 });
         await runParseRequest({
           fileName: file.name,
           fileBase64: prepared.dataUrl,
@@ -655,12 +820,164 @@ export function UploadScheduleModal({
     }
   };
 
+  const handleStartCrop = () => {
+    if (!originalImageUrl || isParsing) return;
+    setCropRect({ x: 0.05, y: 0.05, width: 0.9, height: 0.9 });
+    setIsCropping(true);
+  };
+
+  const handleCropPointerDown = (
+    handle: CropDragHandle,
+    e: React.PointerEvent<HTMLElement>
+  ) => {
+    e.preventDefault();
+    e.stopPropagation();
+    e.currentTarget.setPointerCapture(e.pointerId);
+    dragStateRef.current = {
+      handle,
+      startX: e.clientX,
+      startY: e.clientY,
+      initialRect: { ...cropRect },
+    };
+  };
+
+  const handleCropPointerMove = (e: React.PointerEvent<HTMLElement>) => {
+    const drag = dragStateRef.current;
+    const container = cropContainerRef.current;
+    if (!drag || !container) return;
+
+    const bounds = container.getBoundingClientRect();
+    if (bounds.width <= 0 || bounds.height <= 0) return;
+
+    const dx = (e.clientX - drag.startX) / bounds.width;
+    const dy = (e.clientY - drag.startY) / bounds.height;
+    const init = drag.initialRect;
+
+    let left = init.x;
+    let top = init.y;
+    let right = init.x + init.width;
+    let bottom = init.y + init.height;
+
+    if (drag.handle === 'move') {
+      const nextX = Math.max(0, Math.min(1 - init.width, init.x + dx));
+      const nextY = Math.max(0, Math.min(1 - init.height, init.y + dy));
+      setCropRect({
+        x: nextX,
+        y: nextY,
+        width: init.width,
+        height: init.height,
+      });
+      return;
+    }
+
+    if (drag.handle.includes('w')) {
+      left = Math.max(0, Math.min(right - MIN_CROP_SIZE, init.x + dx));
+    }
+    if (drag.handle.includes('e')) {
+      right = Math.min(1, Math.max(left + MIN_CROP_SIZE, init.x + init.width + dx));
+    }
+    if (drag.handle.includes('n')) {
+      top = Math.max(0, Math.min(bottom - MIN_CROP_SIZE, init.y + dy));
+    }
+    if (drag.handle.includes('s')) {
+      bottom = Math.min(1, Math.max(top + MIN_CROP_SIZE, init.y + init.height + dy));
+    }
+
+    setCropRect({
+      x: left,
+      y: top,
+      width: right - left,
+      height: bottom - top,
+    });
+  };
+
+  const handleCropPointerUp = (e: React.PointerEvent<HTMLElement>) => {
+    if (dragStateRef.current) {
+      dragStateRef.current = null;
+      try {
+        e.currentTarget.releasePointerCapture(e.pointerId);
+      } catch {
+        // Ignore if pointer capture already released
+      }
+    }
+  };
+
+  const handleRotateOriginal = async () => {
+    if (!originalImageUrl || isParsing) return;
+    try {
+      const rotated = await rotateImageDataUrl90(originalImageUrl);
+      setOriginalImageUrl(rotated);
+      setCropRect({ x: 0.05, y: 0.05, width: 0.9, height: 0.9 });
+    } catch {
+      setErrorMsg('Gagal memutar foto.');
+    }
+  };
+
+  const handleApplyCropAndParse = async () => {
+    if (!originalImageUrl || isParsing) return;
+    try {
+      const cropped = await cropAndCompressImage(originalImageUrl, cropRect);
+      setPreviewImageUrl(cropped.dataUrl);
+      setPreviewMimeType(cropped.mimeType);
+      setImageSizeInfo((prev) => ({
+        originalBytes: prev?.originalBytes || cropped.byteSize,
+        compressedBytes: cropped.byteSize,
+      }));
+      setIsCropped(true);
+      setIsCropping(false);
+
+      await runParseRequest({
+        fileName: selectedFileName || 'cropped-schedule.jpg',
+        fileBase64: cropped.dataUrl,
+        mimeType: cropped.mimeType,
+      });
+    } catch {
+      setErrorMsg('Gagal memotong (crop) foto schedule.');
+    }
+  };
+
+  const handleResetCropAndParse = async () => {
+    if (!originalImageUrl || isParsing) return;
+    try {
+      const restored = await cropAndCompressImage(originalImageUrl);
+      setPreviewImageUrl(restored.dataUrl);
+      setPreviewMimeType(restored.mimeType);
+      setImageSizeInfo((prev) => ({
+        originalBytes: prev?.originalBytes || restored.byteSize,
+        compressedBytes: restored.byteSize,
+      }));
+      setIsCropped(false);
+      setIsCropping(false);
+
+      await runParseRequest({
+        fileName: selectedFileName || 'schedule.jpg',
+        fileBase64: restored.dataUrl,
+        mimeType: restored.mimeType,
+      });
+    } catch {
+      setErrorMsg('Gagal mereset crop foto.');
+    }
+  };
+
+  const handleReparsePhoto = async () => {
+    if (!previewImageUrl || isParsing) return;
+    await runParseRequest({
+      fileName: selectedFileName || 'schedule.jpg',
+      fileBase64: previewImageUrl,
+      mimeType: previewMimeType,
+    });
+  };
+
   const handleParseManualText = async () => {
     if (!manualText.trim()) {
       setErrorMsg('Tempelkan data schedule atau JSON terlebih dahulu atau pilih file/foto.');
       return;
     }
+    setOriginalImageUrl('');
     setPreviewImageUrl('');
+    setImageSizeInfo(null);
+    setIsCropping(false);
+    setIsCropped(false);
     setSelectedFileName('Teks / JSON Schedule Tempel');
 
     const directParsed = tryParseDirectJsonSchedule(
@@ -830,22 +1147,204 @@ export function UploadScheduleModal({
             )}
           </div>
 
-          {/* Photo Thumbnail Preview */}
+          {/* Photo Preview & Crop Workspace */}
           {previewImageUrl && (
-            <div className="rounded-md border border-slate-200 bg-slate-50 p-3 space-y-2">
-              <div className="flex items-center justify-between text-xs">
-                <span className="font-semibold text-slate-700">
-                  Pratinjau Foto Schedule
-                </span>
-                <span className="font-mono text-[11px] text-slate-500">
-                  {selectedFileName}
-                </span>
+            <div className="rounded-md border border-slate-200 bg-slate-50 p-3 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                <div className="space-y-0.5">
+                  <div className="font-semibold text-slate-700 flex items-center gap-2">
+                    <span>
+                      {isCropping ? 'Crop Area Tabel Schedule' : 'Pratinjau Foto Schedule'}
+                    </span>
+                    {isCropped && !isCropping && (
+                      <span className="rounded bg-teal-100 px-1.5 py-0.5 text-[10px] font-semibold text-teal-800">
+                        Hasil Crop
+                      </span>
+                    )}
+                  </div>
+                  {imageSizeInfo && (
+                    <div className="font-mono text-[11px] text-emerald-700">
+                      Auto ukuran kecil: {formatFileSize(imageSizeInfo.compressedBytes)}
+                      {imageSizeInfo.originalBytes > imageSizeInfo.compressedBytes && (
+                        <span className="text-slate-500">
+                          {' '}
+                          (dari {formatFileSize(imageSizeInfo.originalBytes)})
+                        </span>
+                      )}
+                    </div>
+                  )}
+                </div>
+
+                {!isCropping ? (
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <button
+                      type="button"
+                      disabled={isParsing || !originalImageUrl}
+                      onClick={handleStartCrop}
+                      className="inline-flex items-center gap-1.5 rounded-md border border-indigo-200 bg-indigo-50 px-3 py-1.5 text-xs font-semibold text-indigo-900 hover:bg-indigo-100 disabled:opacity-50 transition-colors cursor-pointer"
+                    >
+                      <Crop className="h-3.5 w-3.5 text-indigo-700" aria-hidden="true" />
+                      <span>Crop Foto</span>
+                    </button>
+                    {isCropped && (
+                      <button
+                        type="button"
+                        disabled={isParsing}
+                        onClick={() => void handleResetCropAndParse()}
+                        className="inline-flex items-center gap-1.5 rounded-md border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-100 disabled:opacity-50 transition-colors cursor-pointer"
+                      >
+                        <Undo2 className="h-3.5 w-3.5" aria-hidden="true" />
+                        <span>Reset Crop</span>
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      disabled={isParsing}
+                      onClick={() => void handleReparsePhoto()}
+                      className="inline-flex items-center gap-1.5 rounded-md border border-teal-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-teal-800 hover:bg-teal-50 disabled:opacity-50 transition-colors cursor-pointer"
+                    >
+                      <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
+                      <span>Baca Ulang</span>
+                    </button>
+                  </div>
+                ) : (
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <button
+                      type="button"
+                      disabled={isParsing}
+                      onClick={() => void handleRotateOriginal()}
+                      className="inline-flex items-center gap-1.5 rounded-md border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-100 disabled:opacity-50 cursor-pointer"
+                    >
+                      <RotateCw className="h-3.5 w-3.5" aria-hidden="true" />
+                      <span>Putar 90°</span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={isParsing}
+                      onClick={() => setIsCropping(false)}
+                      className="rounded-md border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-100 disabled:opacity-50 cursor-pointer"
+                    >
+                      Batal
+                    </button>
+                    <button
+                      type="button"
+                      disabled={isParsing}
+                      onClick={() => void handleApplyCropAndParse()}
+                      className="inline-flex items-center gap-1.5 rounded-md bg-teal-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-teal-800 disabled:opacity-50 cursor-pointer"
+                    >
+                      <Check className="h-3.5 w-3.5" aria-hidden="true" />
+                      <span>Terapkan Crop &amp; Baca</span>
+                    </button>
+                  </div>
+                )}
               </div>
-              <img
-                src={previewImageUrl}
-                alt="Pratinjau foto schedule yang diunggah"
-                className="max-h-56 w-auto mx-auto rounded border border-slate-200 object-contain bg-white"
-              />
+
+              {isCropping && originalImageUrl ? (
+                <div className="space-y-2">
+                  <p className="text-[11px] text-slate-600">
+                    Geser kotak atau tarik sudut/tepi biru untuk memfokuskan area tabel jadwal, lalu klik <span className="font-semibold text-teal-800">Terapkan Crop &amp; Baca</span>.
+                  </p>
+                  <div className="flex justify-center rounded-md bg-slate-900 p-3 overflow-hidden">
+                    <div
+                      ref={cropContainerRef}
+                      onPointerMove={handleCropPointerMove}
+                      onPointerUp={handleCropPointerUp}
+                      onPointerCancel={handleCropPointerUp}
+                      className="relative inline-block max-w-full select-none touch-none overflow-hidden"
+                    >
+                      <img
+                        src={originalImageUrl}
+                        alt="Area crop foto schedule"
+                        draggable={false}
+                        className="block max-h-80 w-auto max-w-full object-contain pointer-events-none"
+                      />
+
+                      {/* Crop Selection Box */}
+                      <div
+                        onPointerDown={(e) => handleCropPointerDown('move', e)}
+                        style={{
+                          left: `${cropRect.x * 100}%`,
+                          top: `${cropRect.y * 100}%`,
+                          width: `${cropRect.width * 100}%`,
+                          height: `${cropRect.height * 100}%`,
+                        }}
+                        className="absolute border-2 border-teal-400 shadow-[0_0_0_9999px_rgba(15,23,42,0.62)] cursor-move"
+                      >
+                        {/* Rule-of-thirds guides */}
+                        <div className="pointer-events-none absolute inset-0 grid grid-cols-3 grid-rows-3">
+                          <div className="border-r border-b border-white/25" />
+                          <div className="border-r border-b border-white/25" />
+                          <div className="border-b border-white/25" />
+                          <div className="border-r border-b border-white/25" />
+                          <div className="border-r border-b border-white/25" />
+                          <div className="border-b border-white/25" />
+                          <div className="border-r border-white/25" />
+                          <div className="border-r border-white/25" />
+                          <div />
+                        </div>
+
+                        {/* Corner Handles */}
+                        <button
+                          type="button"
+                          aria-label="Ubah ukuran sudut kiri atas"
+                          onPointerDown={(e) => handleCropPointerDown('nw', e)}
+                          className="absolute -left-2 -top-2 h-4 w-4 rounded-sm border-2 border-teal-700 bg-white cursor-nwse-resize"
+                        />
+                        <button
+                          type="button"
+                          aria-label="Ubah ukuran sudut kanan atas"
+                          onPointerDown={(e) => handleCropPointerDown('ne', e)}
+                          className="absolute -right-2 -top-2 h-4 w-4 rounded-sm border-2 border-teal-700 bg-white cursor-nesw-resize"
+                        />
+                        <button
+                          type="button"
+                          aria-label="Ubah ukuran sudut kiri bawah"
+                          onPointerDown={(e) => handleCropPointerDown('sw', e)}
+                          className="absolute -bottom-2 -left-2 h-4 w-4 rounded-sm border-2 border-teal-700 bg-white cursor-nesw-resize"
+                        />
+                        <button
+                          type="button"
+                          aria-label="Ubah ukuran sudut kanan bawah"
+                          onPointerDown={(e) => handleCropPointerDown('se', e)}
+                          className="absolute -bottom-2 -right-2 h-4 w-4 rounded-sm border-2 border-teal-700 bg-white cursor-nwse-resize"
+                        />
+
+                        {/* Edge Handles */}
+                        <button
+                          type="button"
+                          aria-label="Ubah ukuran tepi atas"
+                          onPointerDown={(e) => handleCropPointerDown('n', e)}
+                          className="absolute left-1/2 -top-1.5 -translate-x-1/2 h-3 w-6 rounded-sm border border-teal-700 bg-white cursor-ns-resize"
+                        />
+                        <button
+                          type="button"
+                          aria-label="Ubah ukuran tepi bawah"
+                          onPointerDown={(e) => handleCropPointerDown('s', e)}
+                          className="absolute left-1/2 -bottom-1.5 -translate-x-1/2 h-3 w-6 rounded-sm border border-teal-700 bg-white cursor-ns-resize"
+                        />
+                        <button
+                          type="button"
+                          aria-label="Ubah ukuran tepi kiri"
+                          onPointerDown={(e) => handleCropPointerDown('w', e)}
+                          className="absolute top-1/2 -left-1.5 -translate-y-1/2 h-6 w-3 rounded-sm border border-teal-700 bg-white cursor-ew-resize"
+                        />
+                        <button
+                          type="button"
+                          aria-label="Ubah ukuran tepi kanan"
+                          onPointerDown={(e) => handleCropPointerDown('e', e)}
+                          className="absolute top-1/2 -right-1.5 -translate-y-1/2 h-6 w-3 rounded-sm border border-teal-700 bg-white cursor-ew-resize"
+                        />
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              ) : (
+                <img
+                  src={previewImageUrl}
+                  alt="Pratinjau foto schedule yang diunggah"
+                  className="max-h-56 w-auto mx-auto rounded border border-slate-200 object-contain bg-white"
+                />
+              )}
             </div>
           )}
 
