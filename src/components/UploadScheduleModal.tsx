@@ -208,9 +208,9 @@ function inferImageMimeType(file: File): string {
   return 'image/jpeg';
 }
 
-const MAX_UPLOAD_IMAGE_DIM = 1280;
-const WORKING_SOURCE_MAX_DIM = 1600;
-const TARGET_MAX_IMAGE_BYTES = 350 * 1024;
+const MAX_UPLOAD_IMAGE_DIM = 1600;
+const WORKING_SOURCE_MAX_DIM = 1800;
+const TARGET_MAX_IMAGE_BYTES = 550 * 1024;
 const MIN_CROP_SIZE = 0.08;
 
 interface CropRect {
@@ -242,7 +242,8 @@ function drawRegionToCanvas(
   sy: number,
   sw: number,
   sh: number,
-  maxDim: number
+  maxDim: number,
+  highContrastOcr: boolean = false
 ): HTMLCanvasElement {
   const scale = Math.min(1, maxDim / Math.max(sw, sh, 1));
   const width = Math.max(1, Math.round(sw * scale));
@@ -255,14 +256,19 @@ function drawRegionToCanvas(
   if (ctx) {
     ctx.fillStyle = '#ffffff';
     ctx.fillRect(0, 0, width, height);
+    if (highContrastOcr && typeof ctx.filter === 'string') {
+      ctx.filter = 'contrast(1.32) brightness(1.06)';
+    }
     ctx.drawImage(img, sx, sy, sw, sh, 0, 0, width, height);
+    ctx.filter = 'none';
   }
   return canvas;
 }
 
 function compressImageToSmallJpeg(
   img: HTMLImageElement,
-  crop?: CropRect
+  crop?: CropRect,
+  highContrastOcr: boolean = false
 ): { dataUrl: string; mimeType: string; byteSize: number } {
   const natW = img.naturalWidth || img.width || 1;
   const natH = img.naturalHeight || img.height || 1;
@@ -271,14 +277,22 @@ function compressImageToSmallJpeg(
   const sw = crop ? Math.max(1, Math.round(crop.width * natW)) : natW;
   const sh = crop ? Math.max(1, Math.round(crop.height * natH)) : natH;
 
-  const dimSteps = [MAX_UPLOAD_IMAGE_DIM, 1024, 840];
-  const qualitySteps = [0.78, 0.66, 0.54, 0.44];
+  const dimSteps = [MAX_UPLOAD_IMAGE_DIM, 1360, 1120];
+  const qualitySteps = [0.82, 0.72, 0.62, 0.52];
 
   let bestUrl = '';
   let bestBytes = Infinity;
 
   for (const dim of dimSteps) {
-    const canvas = drawRegionToCanvas(img, sx, sy, sw, sh, dim);
+    const canvas = drawRegionToCanvas(
+      img,
+      sx,
+      sy,
+      sw,
+      sh,
+      dim,
+      highContrastOcr
+    );
     for (const q of qualitySteps) {
       const candidate = canvas.toDataURL('image/jpeg', q);
       const bytes = estimateDataUrlBytes(candidate);
@@ -321,10 +335,11 @@ async function rotateImageDataUrl90(sourceUrl: string): Promise<string> {
 
 async function cropAndCompressImage(
   sourceUrl: string,
-  crop?: CropRect
+  crop?: CropRect,
+  highContrastOcr: boolean = false
 ): Promise<{ dataUrl: string; mimeType: string; byteSize: number }> {
   const img = await loadHtmlImage(sourceUrl);
-  return compressImageToSmallJpeg(img, crop);
+  return compressImageToSmallJpeg(img, crop, highContrastOcr);
 }
 
 function readFileAsBase64(file: File): Promise<string> {
@@ -625,7 +640,10 @@ export function UploadScheduleModal({
   const [isParsing, setIsParsing] = useState(false);
   const [parsingMode, setParsingMode] = useState<'photo' | 'document'>('document');
   const [isDraggingOver, setIsDraggingOver] = useState(false);
+  const [highContrastOcr, setHighContrastOcr] = useState(false);
   const [photoAiNote, setPhotoAiNote] = useState('');
+  const [ocrText, setOcrText] = useState('');
+  const [showOcrText, setShowOcrText] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
   const [parsedSchedules, setParsedSchedules] = useState<ScheduleData[]>([]);
   const [excludedDates, setExcludedDates] = useState<Set<string>>(new Set());
@@ -644,7 +662,10 @@ export function UploadScheduleModal({
     setManualText('');
     setParsingMode('document');
     setIsDraggingOver(false);
+    setHighContrastOcr(false);
     setPhotoAiNote('');
+    setOcrText('');
+    setShowOcrText(false);
     setErrorMsg('');
     setParsedSchedules([]);
     setExcludedDates(new Set());
@@ -669,6 +690,7 @@ export function UploadScheduleModal({
     setIsParsing(true);
     setErrorMsg('');
     setPhotoAiNote('');
+    setOcrText('');
     setParsedSchedules([]);
     setExcludedDates(new Set());
 
@@ -690,6 +712,7 @@ export function UploadScheduleModal({
       let data: {
         schedules?: ParsedApiSchedule[];
         photoQualityNote?: string;
+        ocrText?: string;
         error?: string;
       } = {};
 
@@ -698,6 +721,7 @@ export function UploadScheduleModal({
           data = JSON.parse(rawResp) as {
             schedules?: ParsedApiSchedule[];
             photoQualityNote?: string;
+            ocrText?: string;
             error?: string;
           };
         } catch {
@@ -716,6 +740,9 @@ export function UploadScheduleModal({
       if (data.photoQualityNote) {
         setPhotoAiNote(data.photoQualityNote);
       }
+      if (data.ocrText) {
+        setOcrText(data.ocrText);
+      }
 
       const normalized = toScheduleDataList(
         Array.isArray(data.schedules) ? data.schedules : [],
@@ -726,7 +753,7 @@ export function UploadScheduleModal({
       if (normalized.length === 0) {
         throw new Error(
           mode === 'photo'
-            ? 'AI Foto tidak menemukan data shift atau OFF pada gambar ini. Coba gunakan tombol Crop Foto untuk memfokuskan area tabel jadwal.'
+            ? 'OCR Foto tidak menemukan data shift atau OFF pada gambar ini. Coba gunakan tombol Crop Foto atau aktifkan Mode Kontras Tinggi OCR.'
             : 'Tidak ditemukan data shift atau OFF pada file yang diunggah. Pastikan isi jadwal terbaca jelas.'
         );
       }
@@ -957,7 +984,11 @@ export function UploadScheduleModal({
   const handleApplyCropAndParse = async () => {
     if (!originalImageUrl || isParsing) return;
     try {
-      const cropped = await cropAndCompressImage(originalImageUrl, cropRect);
+      const cropped = await cropAndCompressImage(
+        originalImageUrl,
+        cropRect,
+        highContrastOcr
+      );
       setPreviewImageUrl(cropped.dataUrl);
       setPreviewMimeType(cropped.mimeType);
       setImageSizeInfo((prev) => ({
@@ -983,7 +1014,11 @@ export function UploadScheduleModal({
   const handleResetCropAndParse = async () => {
     if (!originalImageUrl || isParsing) return;
     try {
-      const restored = await cropAndCompressImage(originalImageUrl);
+      const restored = await cropAndCompressImage(
+        originalImageUrl,
+        undefined,
+        highContrastOcr
+      );
       setPreviewImageUrl(restored.dataUrl);
       setPreviewMimeType(restored.mimeType);
       setImageSizeInfo((prev) => ({
@@ -1003,6 +1038,35 @@ export function UploadScheduleModal({
       );
     } catch {
       setErrorMsg('Gagal mereset crop foto.');
+    }
+  };
+
+  const handleToggleHighContrastOcr = async () => {
+    if (!originalImageUrl || isParsing) return;
+    const nextContrast = !highContrastOcr;
+    setHighContrastOcr(nextContrast);
+    try {
+      const reprocessed = await cropAndCompressImage(
+        originalImageUrl,
+        isCropped ? cropRect : undefined,
+        nextContrast
+      );
+      setPreviewImageUrl(reprocessed.dataUrl);
+      setPreviewMimeType(reprocessed.mimeType);
+      setImageSizeInfo((prev) => ({
+        originalBytes: prev?.originalBytes || reprocessed.byteSize,
+        compressedBytes: reprocessed.byteSize,
+      }));
+      await runParseRequest(
+        {
+          fileName: selectedFileName || 'schedule.jpg',
+          fileBase64: reprocessed.dataUrl,
+          mimeType: reprocessed.mimeType,
+        },
+        'photo'
+      );
+    } catch {
+      setErrorMsg('Gagal menerapkan mode kontras tinggi OCR.');
     }
   };
 
@@ -1029,6 +1093,7 @@ export function UploadScheduleModal({
     setIsCropping(false);
     setIsCropped(false);
     setPhotoAiNote('');
+    setOcrText('');
     setSelectedFileName('Teks / JSON Schedule Tempel');
 
     const directParsed = tryParseDirectJsonSchedule(
@@ -1178,13 +1243,13 @@ export function UploadScheduleModal({
             <div>
               <div className="inline-flex items-center gap-1.5 rounded bg-indigo-100/80 px-2 py-0.5 text-[11px] font-semibold text-indigo-900 mb-1.5">
                 <Sparkles className="h-3 w-3 text-indigo-700" aria-hidden="true" />
-                <span>AI Vision Khusus Pembaca Foto Schedule Aktif</span>
+                <span>OCR Foto Working Schedule Aktif</span>
               </div>
               <p className="text-sm font-semibold text-slate-900">
                 Upload Foto Schedule, JSON, Excel, CSV, atau PDF
               </p>
               <p className="mt-0.5 text-xs text-slate-500">
-                Tarik &amp; lepas file/foto ke sini atau klik tombol di bawah. Foto otomatis diperkecil dan diproses oleh AI khusus foto tabel jadwal.
+                Tarik &amp; lepas file/foto ke sini atau klik tombol di bawah. Foto otomatis diperkecil lalu dipindai oleh OCR untuk mengambil jam masuk, divisi, tanggal, dan OFF.
               </p>
             </div>
             <div className="flex flex-wrap items-center justify-center gap-2.5">
@@ -1199,7 +1264,7 @@ export function UploadScheduleModal({
                     <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
                     <span>
                       {parsingMode === 'photo'
-                        ? 'AI Khusus Foto Membaca Tabel...'
+                        ? 'OCR Foto Membaca Tabel...'
                         : 'Sedang Membaca Schedule...'}
                     </span>
                   </>
@@ -1268,6 +1333,19 @@ export function UploadScheduleModal({
                       <Crop className="h-3.5 w-3.5 text-indigo-700" aria-hidden="true" />
                       <span>Crop Foto</span>
                     </button>
+                    <button
+                      type="button"
+                      disabled={isParsing || !originalImageUrl}
+                      onClick={() => void handleToggleHighContrastOcr()}
+                      className={`inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1.5 text-xs font-semibold disabled:opacity-50 transition-colors cursor-pointer ${
+                        highContrastOcr
+                          ? 'border-amber-300 bg-amber-50 text-amber-900'
+                          : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-100'
+                      }`}
+                      title="Tingkatkan ketajaman teks foto untuk pembacaan OCR yang lebih jelas"
+                    >
+                      <span>{highContrastOcr ? 'OCR Tajam: ON' : 'OCR Tajam'}</span>
+                    </button>
                     {isCropped && (
                       <button
                         type="button"
@@ -1286,7 +1364,7 @@ export function UploadScheduleModal({
                       className="inline-flex items-center gap-1.5 rounded-md border border-teal-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-teal-800 hover:bg-teal-50 disabled:opacity-50 transition-colors cursor-pointer"
                     >
                       <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
-                      <span>Baca Ulang</span>
+                      <span>Jalankan OCR</span>
                     </button>
                   </div>
                 ) : (
@@ -1461,13 +1539,33 @@ export function UploadScheduleModal({
             </div>
           )}
 
-          {/* Photo AI Quality Note */}
-          {photoAiNote && (
-            <div className="flex items-start gap-2 rounded-md border border-indigo-200 bg-indigo-50/70 px-3.5 py-2.5 text-xs text-indigo-950">
-              <Sparkles className="h-3.5 w-3.5 text-indigo-700 shrink-0 mt-0.5" aria-hidden="true" />
-              <span>
-                <span className="font-semibold">AI Foto:</span> {photoAiNote}
-              </span>
+          {/* Photo AI & OCR Output Note */}
+          {(photoAiNote || ocrText) && (
+            <div className="rounded-md border border-indigo-200 bg-indigo-50/70 px-3.5 py-2.5 text-xs text-indigo-950 space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-start gap-2">
+                  <Sparkles className="h-3.5 w-3.5 text-indigo-700 shrink-0 mt-0.5" aria-hidden="true" />
+                  <span>
+                    <span className="font-semibold">OCR Foto:</span>{' '}
+                    {photoAiNote || 'Tabel jadwal berhasil dipindai.'}
+                  </span>
+                </div>
+                {ocrText && (
+                  <button
+                    type="button"
+                    onClick={() => setShowOcrText((prev) => !prev)}
+                    className="text-[11px] font-semibold text-indigo-800 hover:underline cursor-pointer shrink-0"
+                  >
+                    {showOcrText ? 'Sembunyikan Teks OCR' : 'Lihat Hasil OCR Tabel'}
+                  </button>
+                )}
+              </div>
+
+              {showOcrText && ocrText && (
+                <pre className="max-h-40 overflow-auto rounded border border-indigo-200 bg-white p-2.5 font-mono text-[11px] leading-relaxed text-slate-800 whitespace-pre-wrap">
+                  {ocrText}
+                </pre>
+              )}
             </div>
           )}
 

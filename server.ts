@@ -103,46 +103,57 @@ const PHOTO_RESPONSE_SCHEMA = {
     detectedOutlet: { type: 'string' },
     photoQualityNote: {
       type: 'string',
-      description: 'Ringkasan singkat keterbacaan foto atau rentang tanggal yang terbaca (Bahasa Indonesia)',
+      description:
+        'Ringkasan singkat keterbacaan OCR foto atau rentang tanggal yang terbaca (Bahasa Indonesia)',
+    },
+    ocrExtractedTable: {
+      type: 'string',
+      description:
+        'Hasil OCR mentah tabel dari foto (daftar header tanggal dan baris divisi beserta kode jam/OFF tiap kolom, tanpa nama staff)',
     },
     schedules: SCHEDULE_RESPONSE_SCHEMA.properties.schedules,
   },
-  required: ['schedules'],
+  required: ['ocrExtractedTable', 'schedules'],
 };
 
-const PHOTO_VISION_SYSTEM_INSTRUCTION = `Anda adalah AI Vision OCR khusus untuk membaca FOTO JADWAL KERJA (Working Schedule / Roster) restoran/outlet F&B.
-Input Anda adalah FOTO (foto kertas roster yang ditempel/dicetak, foto layar monitor Excel/Sheets, foto papan tulis, atau screenshot tabel jadwal).
+const PHOTO_VISION_SYSTEM_INSTRUCTION = `Anda adalah mesin OCR & Parser Jadwal Kerja (Working Schedule / Roster) khusus untuk FOTO jadwal restoran/outlet F&B.
+Input Anda adalah FOTO tabel jadwal kerja (kertas roster cetak, papan jadwal, foto monitor Excel/Sheets, atau screenshot HP).
 
-LANGKAH PEMBACAAN VISUAL FOTO TABEL YANG WAJIB DIIKUTI:
-1. PETAKAN HEADER KOLOM TANGGAL TERLEBIH DAHULU:
-   - Identifikasi seluruh kolom tanggal dari kiri ke kanan (misal angka 1, 2, 3... atau 09/01, 10/01, atau nama hari + tanggal).
-   - Konversi ke format "YYYY-MM-DD" menggunakan bulan & tahun dari tanggal acuan jika tidak tertulis lengkap di foto.
-   - Jangan sampai kolom tanggal bergeser ke kiri atau ke kanan saat membaca baris di bawahnya!
-2. PETAKAN BARIS DIVISI / POSISI STAFF:
-   - Perhatikan kolom Divisi/Posisi atau header kelompok di foto (sering berupa sel tergabung/merged cell seperti LEADER, GREETER, CASHIER, FOOD CHECKER, WAITER, CASUAL/DW yang berlaku untuk beberapa baris nama di bawahnya sampai header divisi berikutnya).
-   - Abaikan NAMA STAFF; Anda HANYA menghitung jumlah orang (integer) per divisi!
-   - Petakan seluruh posisi ke tepat 6 kategori ini:
-     * "Leader" (isCasual: false) -> Leader, Captain, Floor Leader, Shift Leader, SPV, MOD
-     * "Greeter" (isCasual: false) -> Greeter, Host, Hostess, Receptionist
-     * "Cashier" (isCasual: false) -> Cashier, Kasir
-     * "Food Checker" (isCasual: false) -> Food Checker, Checker, FC, Expediter
-     * "Waiter" (isCasual: false) -> Waiter, Waitress, Server, Service
-     * "Casual" (isCasual: true) -> Casual, DW, Daily Worker, Part Time, Trainee Casual
-3. BACA ISI SEL (FOKUS HANYA PADA JAM MASUK DARI KODE SCHEDULE):
+PROSES OCR 2 TAHAP YANG WAJIB DILAKUKAN:
+
+TAHAP 1 — EKSTRAKSI OCR TABEL ("ocrExtractedTable"):
+- Baca seluruh teks dan angka yang terlihat di foto menggunakan OCR secara teliti dari kiri ke kanan, baris demi baris:
+  1. Deteksi baris header TANGGAL di atas tabel (misal: 1, 2, 3... atau 09/01, 10/01, atau Senin 9 Jan, dst).
+  2. Deteksi setiap baris staff dan DIVISI-nya (perhatikan sel tergabung/merged cell seperti LEADER, GREETER, CASHIER, FOOD CHECKER, WAITER, CASUAL/DW yang berlaku untuk baris-baris di bawahnya).
+  3. Untuk setiap baris, baca nilai sel pada masing-masing kolom tanggal tanpa menggeser kolom (misal: "Leader | Baris 1: 9=m96, 10=0, 11=m12 ...").
+  4. Tulis ringkasan hasil pembacaan OCR tabel tersebut ke field "ocrExtractedTable" (jangan tulis nama pribadi staff, cukup nomor baris & divisinya).
+
+TAHAP 2 — KONVERSI HASIL OCR KE WORKING SCHEDULE ("schedules"):
+Dari hasil OCR pada Tahap 1, hitung data yang dibutuhkan untuk Working Schedule per tanggal ("YYYY-MM-DD"):
+1. FOKUS HANYA PADA JAM MASUK DARI KODE SCHEDULE (ABAIKAN KODE UNIK):
    - JANGAN terpaku pada awalan/akhiran kode schedule (contoh: "m96", "m12", "M9", "P9", "S12", "C11", dll).
    - Ambil HANYA JAM MASUK-nya dalam format titik standar:
-     * "m96", "M96", "m9", "M9", "P9", "09" -> startTime "9.00" (endTime "17.00" jika tidak tertulis).
-     * "m12", "M12", "S12", "12" -> startTime "12.00" (endTime "20.00" jika tidak tertulis).
+     * "m96", "M96", "m9", "M9", "P9", "09", "9" -> startTime "9.00" (endTime "17.00" jika jam pulang tidak tertulis).
+     * "m12", "M12", "S12", "12" -> startTime "12.00" (endTime "20.00" jika jam pulang tidak tertulis).
      * "m10", "M10", "10" -> startTime "10.00" (endTime "18.00").
      * "m11", "M11", "11" -> startTime "11.00" (endTime "19.00").
      * "m13", "m14", "m15" -> startTime "13.00", "14.00", "15.00" (+8 jam).
-   - Field "startTime" HARUS selalu berupa jam masuk angka (misal "9.00", "12.00"), TIDAK PERNAH kode mentah seperti "m96".
-   - Gabungkan seluruh orang pada tanggal & jam masuk yang sama menjadi 1 gelombang shift.
-4. DETEKSI OFF / LIBUR & SICK / SAKIT PADA FOTO:
-   - Jika isi sel adalah "0" (angka nol), "O", "OFF", "DO", "L", "LIBUR", "X", "CT", "CUTI", atau "AL": JANGAN masukkan ke shift kerja; hitung ke "divisionDeductions.off" sesuai divisi & tanggalnya.
-   - Jika isi sel adalah "S", "SICK", "SAKIT", atau "SKT": hitung ke "divisionDeductions.sick" sesuai divisi & tanggalnya.
-5. CATATAN KETERBACAAN FOTO:
-   - Isi field "photoQualityNote" dengan ringkasan singkat tanggal & kondisi keterbacaan foto (misal: "Terbaca 7 tanggal (9–15 Jan), tabel cukup jelas." atau beri saran singkat jika bagian tertentu agak buram/terpotong).`;
+   - Field "startTime" HARUS selalu jam masuk angka (misal "9.00", "12.00"), TIDAK PERNAH kode mentah seperti "m96".
+   - Gabungkan semua orang pada tanggal dan jam masuk yang sama ke dalam 1 gelombang shift.
+2. NAMA STAFF TIDAK DIPERLUKAN — HANYA HITUNG JUMLAH MAN POWER (integer) untuk 6 divisi ini:
+   - "Leader" (isCasual: false) -> Leader, Captain, Floor Leader, Shift Leader, SPV, MOD
+   - "Greeter" (isCasual: false) -> Greeter, Host, Hostess, Receptionist
+   - "Cashier" (isCasual: false) -> Cashier, Kasir
+   - "Food Checker" (isCasual: false) -> Food Checker, Checker, FC, Expediter
+   - "Waiter" (isCasual: false) -> Waiter, Waitress, Server, Service
+   - "Casual" (isCasual: true) -> Casual, DW, Daily Worker, Part Time, Trainee Casual
+3. DETEKSI OFF / LIBUR & SICK / SAKIT DARI HASIL OCR:
+   - Sel berisi "0" (angka nol), "O", "OFF", "DO", "L", "LIBUR", "X", "CT", "CUTI", atau "AL": JANGAN masukkan ke shift kerja; hitung per divisi ke "divisionDeductions.off".
+   - Sel berisi "S", "SICK", "SAKIT", atau "SKT": hitung per divisi ke "divisionDeductions.sick".
+4. TANGGAL:
+   - Gunakan bulan & tahun dari tanggal acuan jika foto hanya menampilkan angka tanggal (1, 2, 3...).
+5. CATATAN OCR ("photoQualityNote"):
+   - Jelaskan singkat rentang tanggal yang terbaca oleh OCR dan status kejernihan foto.`;
 
 const SYSTEM_INSTRUCTION = `Anda adalah parser jadwal kerja (Working Schedule / Roster) restoran/outlet F&B.
 Tugas Anda adalah membaca data jadwal dari file JSON, spreadsheet, PDF, atau teks dan mengonversinya menjadi JSON jadwal harian terstruktur.
@@ -254,7 +265,7 @@ async function startServer() {
     }
   );
 
-  // Dedicated AI Vision endpoint specifically for photo schedule uploads
+  // Dedicated AI Vision OCR endpoint specifically for photo schedule uploads
   app.post('/api/parse-schedule-photo', async (req, res) => {
     try {
       const apiKey = process.env.GEMINI_API_KEY;
@@ -285,7 +296,7 @@ async function startServer() {
 
       if (!normalizedMime.startsWith('image/')) {
         return res.status(400).json({
-          error: 'Endpoint AI Foto hanya menerima format gambar/foto.',
+          error: 'Endpoint OCR Foto hanya menerima format gambar/foto.',
         });
       }
 
@@ -298,8 +309,9 @@ async function startServer() {
         `Outlet target: ${outletName || 'OUTLET'}`,
         `Tanggal acuan (jika bulan/tahun tidak tertulis di foto): ${fallbackDateKey || '2027-01-09'}`,
         fileName ? `Nama foto: ${fileName}` : '',
-        'Baca foto tabel jadwal kerja ini secara teliti baris demi baris dan kolom demi kolom.',
-        'Ekstrak seluruh tanggal beserta jumlah man power per jam masuk shift (abaikan kode unik seperti m96/m12, cukup ambil jam masuknya 9.00/12.00) dan hitung kode 0/O/OFF sebagai OFF per divisi (Leader, Greeter, Cashier, Food Checker, Waiter, Casual). Nama staff tidak perlu diambil.',
+        'Jalankan OCR penuh pada foto tabel working schedule ini:',
+        '1) Transkrip isi tabel per tanggal & divisi ke field ocrExtractedTable.',
+        '2) Hitung jumlah man power per jam masuk shift (abaikan kode unik seperti m96/m12, ambil jam masuknya 9.00/12.00) dan jumlah OFF (kode 0/O/OFF) per divisi (Leader, Greeter, Cashier, Food Checker, Waiter, Casual) ke field schedules. Nama staff tidak perlu diambil.',
       ]
         .filter(Boolean)
         .join('\n');
@@ -331,19 +343,21 @@ async function startServer() {
       if (!rawOutput) {
         return res.status(502).json({
           error:
-            'AI Foto tidak berhasil membaca tabel jadwal. Coba gunakan fitur Crop Foto untuk memfokuskan area tabel jadwal.',
+            'OCR Foto tidak berhasil membaca tabel jadwal. Coba gunakan fitur Crop Foto untuk memfokuskan area tabel jadwal.',
         });
       }
 
       const parsed = parseJsonFromModelText(rawOutput) as {
         detectedOutlet?: string;
         photoQualityNote?: string;
+        ocrExtractedTable?: string;
         schedules?: unknown[];
       };
 
       return res.json({
         detectedOutlet: parsed?.detectedOutlet || '',
         photoQualityNote: parsed?.photoQualityNote || '',
+        ocrText: parsed?.ocrExtractedTable || '',
         schedules: Array.isArray(parsed?.schedules) ? parsed.schedules : [],
       });
     } catch (err) {
